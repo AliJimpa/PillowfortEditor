@@ -90,6 +90,7 @@ const els = {
   codeOutlineList: document.getElementById('code-outline-list'),
   codeFnCount: document.getElementById('code-fn-count'),
   codeFnOverlay: document.getElementById('code-fn-overlay'),
+  codeHighlight: document.getElementById('code-highlight'),
 
   uiFileSelect: document.getElementById('ui-file-select'),
   uiFilesCount: document.getElementById('ui-files-count'),
@@ -123,6 +124,7 @@ const els = {
   btnRefsGraph: document.getElementById('btn-refs-mode-graph'),
   btnRefsList: document.getElementById('btn-refs-mode-list'),
   btnRefsScan: document.getElementById('btn-refs-scan'),
+
 
   inspectorContent: document.getElementById('inspector-content'),
 
@@ -2641,10 +2643,74 @@ function getCursorLine() {
   return els.codeTextarea.value.slice(0, pos).split('\n').length;
 }
 
+function highlightCodeHtml(source, filePath) {
+  const text = String(source || '');
+  const ext = (filePath || '').toLowerCase().slice((filePath || '').lastIndexOf('.'));
+
+  if (ext === '.html' || ext === '.htm') {
+    const re = /(<!--[\s\S]*?-->)|(<\/?[a-zA-Z][\w-]*)|(\s+[a-zA-Z_:][\w:.-]*)(=)?|("[^"]*"|'[^']*')/g;
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) out += escapeHtml(text.slice(last, m.index));
+      if (m[1]) out += `<span class="tok-comment">${escapeHtml(m[1])}</span>`;
+      else if (m[2]) out += `<span class="tok-tag">${escapeHtml(m[2])}</span>`;
+      else if (m[3]) out += `<span class="tok-attr">${escapeHtml(m[3])}</span>${m[4] || ''}`;
+      else if (m[5]) out += `<span class="tok-string">${escapeHtml(m[5])}</span>`;
+      last = re.lastIndex;
+    }
+    return out + escapeHtml(text.slice(last)) + '\n';
+  }
+
+  if (ext === '.css' || ext === '.scss') {
+    const re = /(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|((?:^|[\n{;])\s*)([a-zA-Z-]+(?=\s*:))|(#[0-9a-fA-F]{3,8}\b)|(\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg)?\b)/g;
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) out += escapeHtml(text.slice(last, m.index));
+      if (m[1]) out += `<span class="tok-comment">${escapeHtml(m[1])}</span>`;
+      else if (m[2]) out += `<span class="tok-string">${escapeHtml(m[2])}</span>`;
+      else if (m[4]) out += `${escapeHtml(m[3] || '')}<span class="tok-prop">${escapeHtml(m[4])}</span>`;
+      else if (m[5]) out += `<span class="tok-string" style="border-bottom:2px solid ${escapeHtml(m[5])};">${escapeHtml(m[5])}</span>`;
+      else if (m[6]) out += `<span class="tok-number">${escapeHtml(m[6])}</span>`;
+      last = re.lastIndex;
+    }
+    return out + escapeHtml(text.slice(last)) + '\n';
+  }
+
+  // JS / TS / JSON / generic code highlighter
+  const re = /(\/\*[\s\S]*?\*\/|\/\/.*$)|(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\b(?:import|export|from|default|as|const|let|var|function|return|class|extends|implements|new|this|super|if|else|for|while|do|switch|case|break|continue|try|catch|finally|throw|async|await|yield|typeof|instanceof|in|of|void|delete|null|undefined|true|false|public|private|protected|readonly|static|interface|type|enum|declare)\b)|(\b(?:number|string|boolean|any|unknown|never|object|Promise|Array|Record|Map|Set|HTMLElement|HTMLButtonElement|HTMLCanvasElement|SVGElement|Event|KeyboardEvent)\b)|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_$][\w$]*(?=\s*\())/gm;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out += escapeHtml(text.slice(last, m.index));
+    if (m[1]) out += `<span class="tok-comment">${escapeHtml(m[1])}</span>`;
+    else if (m[2]) {
+      const inner = m[2].slice(1, -1);
+      const isHex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(inner);
+      out += isHex
+        ? `<span class="tok-string" style="border-bottom:2px solid ${escapeHtml(inner)};">${escapeHtml(m[2])}</span>`
+        : `<span class="tok-string">${escapeHtml(m[2])}</span>`;
+    } else if (m[3]) out += `<span class="tok-keyword">${escapeHtml(m[3])}</span>`;
+    else if (m[4]) out += `<span class="tok-type">${escapeHtml(m[4])}</span>`;
+    else if (m[5]) out += `<span class="tok-number">${escapeHtml(m[5])}</span>`;
+    else if (m[6]) out += `<span class="tok-fn">${escapeHtml(m[6])}</span>`;
+    last = re.lastIndex;
+  }
+  return out + escapeHtml(text.slice(last)) + '\n';
+}
+
 function syncCodeOverlaysScroll() {
   const st = els.codeTextarea.scrollTop;
+  const sl = els.codeTextarea.scrollLeft;
   els.codeGutter.scrollTop = st;
   els.codeFnOverlay.style.transform = `translateY(${-st}px)`;
+  if (els.codeHighlight) {
+    els.codeHighlight.style.transform = `translate(${-sl}px, ${-st}px)`;
+  }
 }
 
 function renderCodeOutline() {
@@ -2757,6 +2823,17 @@ function updateCodeGutter() {
   els.codeFnOverlay.innerHTML = '';
   els.codeFnOverlay.style.height = `${CODE_PAD_TOP * 2 + lines * CODE_LINE_H}px`;
   els.codeFnOverlay.appendChild(fragOverlay);
+
+  // Simple syntax highlighting overlay (fallback to plain text for huge >250KB files)
+  if (els.codeHighlight) {
+    if (text.length > 250000) {
+      els.codeHighlight.innerHTML = '';
+      els.codeTextarea.classList.add('plain-mode');
+    } else {
+      els.codeTextarea.classList.remove('plain-mode');
+      els.codeHighlight.innerHTML = highlightCodeHtml(text, openCodePath);
+    }
+  }
 
   syncCodeOverlaysScroll();
   renderCodeOutline();
