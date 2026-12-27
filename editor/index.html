@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pillowfort Editor</title>
+  <link rel="icon" type="image/svg+xml" href="/editor/icon.svg" />
   <link rel="stylesheet" href="/editor/editor.css" />
 </head>
 <body>
@@ -43,6 +44,7 @@
             <span id="code-tab-label">Code</span>
             <span class="tab-dirty" id="code-dirty-dot" style="display:none;">●</span>
           </button>
+          <button class="panel-tab" data-view="refs" type="button">References</button>
           <button class="panel-tab active" data-view="scene" type="button">Scene</button>
           <button class="panel-tab" data-view="ui" type="button">UI</button>
           <button class="panel-tab" data-view="game" type="button">Game</button>
@@ -54,6 +56,49 @@
       </div>
 
       <div class="workspace-body">
+        <!-- REFERENCE VIEWER VIEW -->
+        <section class="view-pane" id="view-refs">
+          <div class="sub-toolbar">
+            <div class="sub-group">
+              <select id="refs-file-select" title="Focus file references" style="max-width:220px; height:20px;">
+                <option value="">— Scan project —</option>
+              </select>
+              <input type="search" id="refs-search" placeholder="Filter files…" style="width:140px; height:20px;" />
+              <div class="tb-divider" style="height:14px;"></div>
+              <button class="btn-flat active refs-filter-btn" data-refs-filter="all" type="button">All</button>
+              <button class="btn-flat refs-filter-btn" data-refs-filter="missing" type="button">Missing</button>
+              <button class="btn-flat refs-filter-btn" data-refs-filter="external" type="button">External</button>
+              <button class="btn-flat refs-filter-btn" data-refs-filter="unused" type="button">Unused</button>
+            </div>
+            <div class="sub-group">
+              <span id="refs-stats-badge" class="badge info">0 edges</span>
+              <button class="btn-flat active" id="btn-refs-mode-graph" type="button">Graph</button>
+              <button class="btn-flat" id="btn-refs-mode-list" type="button">List</button>
+              <button class="btn-flat" id="btn-refs-scan" type="button" title="Rescan project references">↻ Scan</button>
+            </div>
+          </div>
+
+          <div class="refs-layout">
+            <aside class="refs-sidebar">
+              <div class="hierarchy-header">
+                <span>Project Nodes</span>
+                <span id="refs-nodes-count" class="badge info">0</span>
+              </div>
+              <div class="hierarchy-list" id="refs-files-list">
+                <div class="fm-empty" style="padding:12px 8px; font-size:11px;">No references scanned yet.</div>
+              </div>
+            </aside>
+
+            <div class="refs-stage">
+              <div id="refs-graph-wrap" class="refs-graph-wrap">
+                <svg id="refs-svg" width="100%" height="100%"></svg>
+                <div class="refs-graph-hint">Click node to focus · Double-click to open · Left = Used By · Right = Depends On</div>
+              </div>
+              <div id="refs-list-wrap" class="refs-list-wrap" style="display:none;"></div>
+            </div>
+          </div>
+        </section>
+
         <!-- SCENE VIEW -->
         <section class="view-pane active" id="view-scene">
           <div class="sub-toolbar">
@@ -207,6 +252,10 @@
         <section class="view-pane" id="view-code">
           <div class="sub-toolbar">
             <div class="sub-group" style="min-width:0; overflow:hidden;">
+              <button class="btn-flat active" id="btn-code-outline" type="button" title="Toggle Functions outline panel">Functions</button>
+              <button class="btn-flat" id="btn-code-find" type="button" title="Find & Replace (Ctrl+F / Ctrl+H)">Find</button>
+              <button class="btn-flat" id="btn-code-props" type="button" title="Show script properties in Inspector">Props</button>
+              <div class="tb-divider" style="height:14px;"></div>
               <span id="code-file-path" style="color:var(--u-text-bright); font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file open</span>
             </div>
             <div class="sub-group">
@@ -216,11 +265,45 @@
             </div>
           </div>
 
-          <div class="code-editor-wrap">
-            <div class="code-gutter" id="code-gutter">1</div>
-            <textarea id="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" disabled></textarea>
-            <div class="code-empty" id="code-empty">
-              <div>Double-click any script, HTML, CSS, or JSON file in the <strong>Project</strong> browser below to edit it here.</div>
+          <!-- FIND & REPLACE BAR -->
+          <div class="code-find-bar" id="code-find-bar" style="display:none;">
+            <div class="code-find-row">
+              <input type="text" id="code-find-input" placeholder="Find…" />
+              <button class="btn-flat" id="btn-find-case" type="button" title="Match Case">Aa</button>
+              <span class="mono-small" id="code-find-count" style="min-width:56px; text-align:center;">0 / 0</span>
+              <button class="btn-flat" id="btn-find-prev" type="button" title="Previous match (Shift+Enter)">↑</button>
+              <button class="btn-flat" id="btn-find-next" type="button" title="Next match (Enter)">↓</button>
+              <div class="tb-divider" style="height:14px;"></div>
+              <input type="text" id="code-replace-input" placeholder="Replace with…" />
+              <button id="btn-replace-one" type="button">Replace</button>
+              <button id="btn-replace-all" type="button">All</button>
+              <button class="btn-flat" id="btn-find-close" type="button" title="Close (Esc)">×</button>
+            </div>
+          </div>
+
+          <div class="code-layout">
+            <aside class="code-outline" id="code-outline">
+              <div class="hierarchy-header">
+                <span>Functions</span>
+                <span id="code-fn-count" class="badge info">0</span>
+              </div>
+              <div style="padding:4px 5px; border-bottom:1px solid var(--u-border-dark); background:var(--u-bg-toolbar);">
+                <input type="search" id="code-outline-search" placeholder="Filter functions…" style="width:100%; height:20px;" />
+              </div>
+              <div class="hierarchy-list" id="code-outline-list">
+                <div class="fm-empty" style="padding:10px 8px; font-size:11px;">Open a code file to see its functions.</div>
+              </div>
+            </aside>
+
+            <div class="code-editor-wrap">
+              <div class="code-gutter" id="code-gutter"></div>
+              <div class="code-stage">
+                <div class="code-fn-overlay" id="code-fn-overlay"></div>
+                <textarea id="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" disabled></textarea>
+              </div>
+              <div class="code-empty" id="code-empty">
+                <div>Double-click any script, HTML, CSS, or JSON file in the <strong>Project</strong> browser below to edit it here.</div>
+              </div>
             </div>
           </div>
         </section>

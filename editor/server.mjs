@@ -2068,6 +2068,242 @@ function saveSceneElement(payload) {
   throw new Error(`Unknown sourceType: ${sourceType}`);
 }
 
+function buildReferenceGraph() {
+  const root = path.resolve(activeProjectPath);
+  const allFiles = [];
+  const fileSet = new Set();
+  const fileByLower = new Map();
+  const nodeMap = new Map();
+  const edges = [];
+  const edgeSeen = new Set();
+
+  function walk(dir, depth) {
+    if (depth > 8 || allFiles.length > 2000) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (shouldSkipBrowserEntry(ent.name, false)) continue;
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(abs, depth + 1);
+      } else if (ent.isFile()) {
+        const rel = toPosix(path.relative(root, abs));
+        let size = 0;
+        try { size = fs.statSync(abs).size; } catch {}
+        const category = classifyFile(ent.name);
+        allFiles.push({ path: rel, abs, name: ent.name, ext: path.extname(ent.name).toLowerCase(), category, size });
+        fileSet.add(rel);
+        fileByLower.set(rel.toLowerCase(), rel);
+        nodeMap.set(rel, {
+          id: rel,
+          label: ent.name,
+          category,
+          size,
+          external: false,
+          missing: false,
+          inCount: 0,
+          outCount: 0,
+          missingCount: 0,
+        });
+      }
+    }
+  }
+  walk(root, 0);
+
+  function addEdge(from, to, kind, { external = false, missing = false } = {}) {
+    if (!from || !to || from === to) return;
+    const key = `${from}=>${to}:${kind}`;
+    if (edgeSeen.has(key)) return;
+    edgeSeen.add(key);
+
+    if (!nodeMap.has(to)) {
+      nodeMap.set(to, {
+        id: to,
+        label: external ? to : path.basename(to),
+        category: external ? 'external' : (missing ? 'missing' : classifyFile(to)),
+        size: 0,
+        external,
+        missing,
+        inCount: 0,
+        outCount: 0,
+        missingCount: 0,
+      });
+    }
+    edges.push({ from, to, kind, external, missing });
+    const srcNode = nodeMap.get(from);
+    const dstNode = nodeMap.get(to);
+    if (srcNode) {
+      srcNode.outCount++;
+      if (missing) srcNode.missingCount++;
+    }
+    if (dstNode) dstNode.inCount++;
+  }
+
+  function resolveLocalRef(fromRel, rawRef) {
+    const cleaned = String(rawRef || '').trim().split(/[?#]/)[0];
+    if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('blob:') || cleaned.startsWith('mailto:') || cleaned.startsWith('#')) {
+      return null;
+    }
+    if (/^https?:\/\//i.test(cleaned)) {
+      return { id: cleaned, external: true, missing: false };
+    }
+    // Check if relative or root-relative local file
+    let baseRel;
+    if (cleaned.startsWith('/')) {
+      baseRel = cleaned.replace(/^\/+/, '');
+    } else if (cleaned.startsWith('./') || cleaned.startsWith('../')) {
+      const fromDir = path.posix.dirname(fromRel);
+      baseRel = path.posix.normalize(fromDir === '.' ? cleaned : `${fromDir}/${cleaned}`);
+    } else {
+      // Try relative to current file first, then project root
+      const fromDir = path.posix.dirname(fromRel);
+      const tryFromDir = fromDir === '.' ? cleaned : path.posix.normalize(`${fromDir}/${cleaned}`);
+      const cands = [tryFromDir, path.posix.normalize(cleaned)];
+      for (const c of cands) {
+        const hit = tryResolveWithExts(c);
+        if (hit) return { id: hit, external: false, missing: false };
+      }
+      // Bare package import (e.g. @pillowfort/web-kit/audio, three)
+      if (/^@?[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_.-]+)*$/.test(cleaned) && !cleaned.includes('.')) {
+        return { id: cleaned, external: true, missing: false };
+      }
+      if (cleaned.startsWith('@')) {
+        return { id: cleaned, external: true, missing: false };
+      }
+      return { id: tryFromDir, external: false, missing: true };
+    }
+
+    const hit = tryResolveWithExts(baseRel);
+    if (hit) return { id: hit, external: false, missing: false };
+    return { id: baseRel, external: false, missing: true };
+  }
+
+  function tryResolveWithExts(relNoExt) {
+    const exts = ['', '.ts', '.tsx', '.mts', '.js', '.mjs', '.cjs', '.json', '.css', '.html', '/index.ts', '/index.js', '/index.html'];
+    for (const ext of exts) {
+      const cand = relNoExt + ext;
+      if (fileSet.has(cand)) return cand;
+      const lowerHit = fileByLower.get(cand.toLowerCase());
+      if (lowerHit) return lowerHit;
+    }
+    return null;
+  }
+
+  const assetExtRe = /\.(png|jpe?g|webp|gif|svg|ico|glb|gltf|obj|fbx|wav|mp3|ogg|m4a|flac|ttf|otf|woff2?|css|json|html?|mp4|webm)$/i;
+
+  for (const f of allFiles) {
+    if (f.size > 2 * 1024 * 1024) continue;
+
+    if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts'].includes(f.ext)) {
+      let text = '';
+      try { text = fs.readFileSync(f.abs, 'utf8'); } catch { continue; }
+      // Strip comments lightly
+      text = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      const importRe = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+      let m;
+      while ((m = importRe.exec(text)) !== null) {
+        const ref = m[1] || m[2] || m[3];
+        if (!ref) continue;
+        const resolved = resolveLocalRef(f.path, ref);
+        if (resolved) addEdge(f.path, resolved.id, resolved.external ? 'external' : 'import', resolved);
+      }
+      // String literals referencing project asset files
+      const strRe = /['"]([^'"\r\n]{2,140})['"]/g;
+      while ((m = strRe.exec(text)) !== null) {
+        const val = m[1];
+        if (!assetExtRe.test(val) || val.includes(' ') || val.startsWith('http')) continue;
+        const resolved = resolveLocalRef(f.path, val);
+        if (resolved && !resolved.missing && !resolved.external) {
+          addEdge(f.path, resolved.id, 'asset', resolved);
+        }
+      }
+    } else if (f.ext === '.html' || f.ext === '.htm') {
+      let text = '';
+      try { text = fs.readFileSync(f.abs, 'utf8'); } catch { continue; }
+      const attrRe = /<(script|link|img|source|audio|video|iframe)\b[^>]*?\b(src|href)\s*=\s*["']([^"']+)["']/gi;
+      let m;
+      while ((m = attrRe.exec(text)) !== null) {
+        const tag = m[1].toLowerCase();
+        const ref = m[3];
+        const kind = tag === 'script' ? 'script' : tag === 'link' ? 'style' : 'media';
+        const resolved = resolveLocalRef(f.path, ref);
+        if (resolved) addEdge(f.path, resolved.id, resolved.external ? 'external' : kind, resolved);
+      }
+      // importmap entries
+      const mapRe = /<script[^>]*type=["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi;
+      while ((m = mapRe.exec(text)) !== null) {
+        try {
+          const parsed = JSON.parse(m[1]);
+          for (const [, target] of Object.entries(parsed.imports || {})) {
+            if (typeof target === 'string') {
+              const resolved = resolveLocalRef(f.path, target);
+              if (resolved) addEdge(f.path, resolved.id, resolved.external ? 'external' : 'import', resolved);
+            }
+          }
+        } catch {}
+      }
+    } else if (f.ext === '.css' || f.ext === '.scss') {
+      let text = '';
+      try { text = fs.readFileSync(f.abs, 'utf8'); } catch { continue; }
+      const urlRe = /url\(\s*["']?([^"')]+)["']?\s*\)|@import\s+["']([^"']+)["']/gi;
+      let m;
+      while ((m = urlRe.exec(text)) !== null) {
+        const ref = m[1] || m[2];
+        const resolved = resolveLocalRef(f.path, ref);
+        if (resolved) addEdge(f.path, resolved.id, resolved.external ? 'external' : (m[2] ? 'style' : 'asset'), resolved);
+      }
+    } else if (f.ext === '.gltf') {
+      try {
+        const gltf = JSON.parse(fs.readFileSync(f.abs, 'utf8'));
+        for (const buf of gltf.buffers || []) {
+          if (buf.uri && !buf.uri.startsWith('data:')) {
+            const resolved = resolveLocalRef(f.path, buf.uri);
+            if (resolved) addEdge(f.path, resolved.id, 'asset', resolved);
+          }
+        }
+        for (const img of gltf.images || []) {
+          if (img.uri && !img.uri.startsWith('data:')) {
+            const resolved = resolveLocalRef(f.path, img.uri);
+            if (resolved) addEdge(f.path, resolved.id, 'asset', resolved);
+          }
+        }
+      } catch {}
+    } else if (f.ext === '.json') {
+      let data;
+      try { data = JSON.parse(fs.readFileSync(f.abs, 'utf8')); } catch { continue; }
+      const walkJson = (val, depth) => {
+        if (depth > 6) return;
+        if (typeof val === 'string' && assetExtRe.test(val) && !val.includes(' ')) {
+          const resolved = resolveLocalRef(f.path, val);
+          if (resolved && !resolved.external) addEdge(f.path, resolved.id, 'json', resolved);
+        } else if (Array.isArray(val)) {
+          for (const it of val) walkJson(it, depth + 1);
+        } else if (val && typeof val === 'object') {
+          for (const v of Object.values(val)) walkJson(v, depth + 1);
+        }
+      };
+      walkJson(data, 0);
+    }
+  }
+
+  const nodes = Array.from(nodeMap.values()).sort((a, b) => {
+    if (a.external !== b.external) return a.external ? 1 : -1;
+    if (a.missing !== b.missing) return a.missing ? -1 : 1;
+    return a.id.localeCompare(b.id, undefined, { sensitivity: 'base' });
+  });
+
+  const stats = {
+    totalFiles: allFiles.length,
+    totalNodes: nodes.length,
+    totalEdges: edges.length,
+    missingCount: edges.filter((e) => e.missing).length,
+    externalCount: nodes.filter((n) => n.external).length,
+    unusedCount: nodes.filter((n) => !n.external && !n.missing && n.inCount === 0 && n.category !== 'html').length,
+  };
+
+  return { nodes, edges, stats };
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
@@ -2117,6 +2353,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/scene/save-element') {
       const body = await readJsonBody(req);
       sendJson(res, 200, saveSceneElement(body));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/references') {
+      sendJson(res, 200, buildReferenceGraph());
       return;
     }
 
