@@ -82,6 +82,7 @@ const CODE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.glsl'
 const MODEL_EXTS = new Set(['.glb', '.gltf', '.obj', '.fbx']);
 const TEXTURE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.ico', '.bmp', '.tga', '.hdr']);
 const AUDIO_EXTS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.flac', '.aac']);
+const FONT_EXTS = new Set(['.ttf', '.otf', '.woff', '.woff2']);
 const HTML_EXTS = new Set(['.html', '.htm']);
 const STYLE_EXTS = new Set(['.css', '.scss', '.sass', '.less']);
 const DATA_EXTS = new Set(['.json', '.xml', '.yaml', '.yml', '.toml', '.csv', '.txt', '.md', '.env', '.gitignore', '.cfg', '.ini', '.mtl', '.map']);
@@ -107,6 +108,7 @@ function classifyFile(name) {
   if (MODEL_EXTS.has(ext)) return 'model';
   if (TEXTURE_EXTS.has(ext)) return 'texture';
   if (AUDIO_EXTS.has(ext)) return 'audio';
+  if (FONT_EXTS.has(ext)) return 'font';
   if (HTML_EXTS.has(ext)) return 'html';
   if (STYLE_EXTS.has(ext)) return 'style';
   if (DATA_EXTS.has(ext)) return 'data';
@@ -149,7 +151,7 @@ function shouldSkipBrowserEntry(name, showHidden) {
 
 function buildProjectTree(showHidden = false, maxDepth = 6) {
   const root = path.resolve(activeProjectPath);
-  const counts = { all: 0, code: 0, model: 0, texture: 0, audio: 0, html: 0, style: 0, data: 0, other: 0 };
+  const counts = { all: 0, code: 0, model: 0, texture: 0, audio: 0, font: 0, html: 0, style: 0, data: 0, other: 0 };
   const models = [];
 
   function walkDir(absDir, relDir, depth) {

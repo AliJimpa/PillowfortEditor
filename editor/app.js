@@ -197,6 +197,7 @@ function getCategoryGlyph(cat, ext) {
   if (cat === 'model') return '◇';
   if (cat === 'texture') return '▣';
   if (cat === 'audio') return '♪';
+  if (cat === 'font') return 'Aa';
   if (cat === 'html') return '<>';
   if (cat === 'style') return '#';
   if (cat === 'data') return '{}';
@@ -1655,6 +1656,20 @@ function renderInspectorForItem(item, meshInfo = null) {
           <div class="insp-preview-box"><audio controls src="${rawUrl}"></audio></div>
         </div>
       </div>`;
+  } else if (item.category === 'font') {
+    const rawUrl = buildRawAssetUrl(item);
+    const fontFamilyId = `pf-preview-font-${Date.now()}`;
+    previewHtml = `
+      <div class="u-section">
+        <div class="u-section-head"><span>Font Preview</span></div>
+        <div class="u-section-body">
+          <style>@font-face { font-family: "${fontFamilyId}"; src: url("${rawUrl}"); }</style>
+          <div class="insp-preview-box" style="flex-direction:column; gap:6px; align-items:flex-start; font-family:'${fontFamilyId}', sans-serif; color:#e5e5e5; padding:10px;">
+            <div style="font-size:24px; line-height:1.15;">Aa Bb Cc 123</div>
+            <div style="font-size:13px; opacity:0.85;">The quick brown fox jumps over the lazy dog.</div>
+          </div>
+        </div>
+      </div>`;
   } else if (item.category === 'model') {
     const meshMeta = meshInfo
       ? `<div class="kv-grid">
@@ -1748,6 +1763,7 @@ const FM_CATEGORY_LABELS = {
   model: '3D Models',
   texture: 'Images / Textures',
   audio: 'Audio',
+  font: 'Font',
   html: 'HTML',
   style: 'CSS',
   data: 'Data / JSON',
@@ -1781,6 +1797,7 @@ function renderFileCategories(counts) {
     ['model', FM_CATEGORY_LABELS.model, counts.model || 0],
     ['texture', FM_CATEGORY_LABELS.texture, counts.texture || 0],
     ['audio', FM_CATEGORY_LABELS.audio, counts.audio || 0],
+    ['font', FM_CATEGORY_LABELS.font, counts.font || 0],
     ['html', FM_CATEGORY_LABELS.html, counts.html || 0],
     ['style', FM_CATEGORY_LABELS.style, counts.style || 0],
     ['data', FM_CATEGORY_LABELS.data, counts.data || 0],
