@@ -2,6 +2,8 @@ import { SceneViewer } from '/editor/scene-viewer.js';
 
 const els = {
   shell: document.getElementById('editor-shell'),
+  editorShell: document.getElementById('editor-shell'),
+  layoutSelect: document.getElementById('layout-select'),
   splitterV: document.getElementById('splitter-v'),
   splitterH: document.getElementById('splitter-h'),
 
@@ -293,6 +295,50 @@ function showModal({ title, bodyHtml, okText = 'OK', danger = false, focusSelect
 }
 
 // ============================================================
+// Editor Layout Presets
+// ============================================================
+const LAYOUT_STORAGE_KEY = 'pf_editor_layout';
+const LAYOUT_PRESETS = {
+  default: { sidebarW: 320, bottomH: 250, label: 'Default' },
+  'tall-right': { sidebarW: 330, bottomH: 230, label: 'Tall Right' },
+  compact: { sidebarW: 270, bottomH: 190, label: 'Compact' },
+  wide: { sidebarW: 255, bottomH: 165, label: 'Wide' },
+  'left-dock': { sidebarW: 320, bottomH: 230, label: 'Left Dock' },
+};
+let activeEditorLayout = 'default';
+
+function applyEditorLayout(layoutId, { persist = true, log = true } = {}) {
+  const key = LAYOUT_PRESETS[layoutId] ? layoutId : 'default';
+  const preset = LAYOUT_PRESETS[key];
+  activeEditorLayout = key;
+  if (els.editorShell) {
+    els.editorShell.classList.remove('layout-default', 'layout-tall-right', 'layout-compact', 'layout-wide', 'layout-left-dock');
+    els.editorShell.classList.add(`layout-${key}`);
+  }
+  document.documentElement.style.setProperty('--sidebar-w', `${preset.sidebarW}px`);
+  document.documentElement.style.setProperty('--bottom-h', `${preset.bottomH}px`);
+  if (els.layoutSelect && els.layoutSelect.value !== key) {
+    els.layoutSelect.value = key;
+  }
+  if (persist) {
+    try { localStorage.setItem(LAYOUT_STORAGE_KEY, key); } catch {}
+  }
+  setTimeout(() => {
+    sceneViewer?.resize?.();
+    if (typeof updateUiHighlightOverlay === 'function') updateUiHighlightOverlay();
+  }, 0);
+  if (log && typeof addLog === 'function') {
+    addLog('editor', 'info', `Layout switched to: ${preset.label}`);
+  }
+}
+
+if (els.layoutSelect) {
+  els.layoutSelect.addEventListener('change', () => {
+    applyEditorLayout(els.layoutSelect.value);
+  });
+}
+
+// ============================================================
 // Splitters (Drag to resize Inspector & Bottom Dock)
 // ============================================================
 let draggingSplit = null;
@@ -309,11 +355,12 @@ els.splitterH.addEventListener('mousedown', (e) => {
 window.addEventListener('mousemove', (e) => {
   if (!draggingSplit) return;
   if (draggingSplit === 'v') {
-    const w = Math.max(230, Math.min(580, window.innerWidth - e.clientX));
+    const rawW = activeEditorLayout === 'left-dock' ? e.clientX : window.innerWidth - e.clientX;
+    const w = Math.max(220, Math.min(580, rawW));
     document.documentElement.style.setProperty('--sidebar-w', `${w}px`);
     sceneViewer.resize();
   } else if (draggingSplit === 'h') {
-    const h = Math.max(130, Math.min(window.innerHeight - 200, window.innerHeight - e.clientY));
+    const h = Math.max(120, Math.min(window.innerHeight - 180, window.innerHeight - e.clientY));
     document.documentElement.style.setProperty('--bottom-h', `${h}px`);
     sceneViewer.resize();
   }
@@ -5342,6 +5389,14 @@ evt.addEventListener('buildDone', async (e) => {
       });
     });
   };
+
+  // Restore saved editor layout preset
+  try {
+    const savedLayout = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (savedLayout && LAYOUT_PRESETS[savedLayout]) {
+      applyEditorLayout(savedLayout, { persist: false, log: false });
+    }
+  } catch {}
 
   ['tab-inspector', 'tab-logic', 'tab-android', 'tab-project'].forEach((id) => {
     const pane = document.getElementById(id);

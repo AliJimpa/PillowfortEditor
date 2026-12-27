@@ -104,6 +104,97 @@ input, textarea, pre, code, .selectable {
   background: var(--u-border-dark);
 }
 
+/* Layout Preset: Tall Right (Right dock full height to bottom) */
+.editor-shell.layout-tall-right,
+.editor-shell.layout-compact {
+  grid-template-areas:
+    "toolbar   toolbar   toolbar"
+    "workspace vsplit    inspector"
+    "hsplit    vsplit    inspector"
+    "bottom    vsplit    inspector";
+}
+
+/* Layout Preset: Left Dock (Inspector dock on the left, full height) */
+.editor-shell.layout-left-dock {
+  grid-template-columns: var(--sidebar-w) 4px 1fr;
+  grid-template-areas:
+    "toolbar   toolbar   toolbar"
+    "inspector vsplit    workspace"
+    "inspector vsplit    hsplit"
+    "inspector vsplit    bottom";
+}
+
+/* Layout Preset: Compact (Full-height right dock + smaller buttons & tighter UI) */
+.editor-shell.layout-compact {
+  grid-template-rows: 30px 1fr 4px var(--bottom-h);
+}
+.editor-shell.layout-compact .toolbar {
+  gap: 5px;
+  padding: 0 6px;
+}
+.editor-shell.layout-compact .tb-group {
+  gap: 3px;
+}
+.editor-shell.layout-compact button,
+.editor-shell.layout-compact input[type="text"],
+.editor-shell.layout-compact input[type="number"],
+.editor-shell.layout-compact input[type="search"],
+.editor-shell.layout-compact select {
+  height: 19px;
+  font-size: 10.5px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.editor-shell.layout-compact button {
+  padding: 0 6px;
+  gap: 3px;
+}
+.editor-shell.layout-compact .transport-bar button {
+  height: 19px;
+  padding: 0 8px;
+}
+.editor-shell.layout-compact .sub-toolbar {
+  min-height: 24px;
+  padding: 2px 5px;
+}
+.editor-shell.layout-compact .panel-tabs {
+  height: 22px;
+}
+.editor-shell.layout-compact .panel-tab {
+  font-size: 10.5px;
+  padding: 0 8px;
+}
+.editor-shell.layout-compact .u-section-head {
+  padding: 3px 6px;
+  font-size: 10.5px;
+}
+.editor-shell.layout-compact .u-section-body {
+  padding: 5px 6px;
+  gap: 4px;
+}
+.editor-shell.layout-compact .hier-item {
+  font-size: 10.5px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.editor-shell.layout-compact .layout-select {
+  width: 112px;
+}
+
+.layout-select {
+  height: 23px;
+  width: 126px;
+  font-size: 11px;
+  padding: 0 4px;
+  background: var(--u-bg-btn);
+  color: var(--u-text-bright);
+  border: 1px solid var(--u-border-dark);
+  cursor: pointer;
+}
+.layout-select:hover {
+  background: var(--u-bg-btn-hover);
+}
+
 /* Splitters */
 .splitter-v {
   grid-area: vsplit;
