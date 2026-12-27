@@ -1,3 +1,14 @@
 # VSCode
-
 PillowfortEditor.code-workspace
+
+# Node / Electron build outputs
+node_modules/
+dist-electron/
+*.log
+
+
+package-lock.json
+package.json
+electron/icon.ico
+electron/icon.png
+electron/main.mjs
