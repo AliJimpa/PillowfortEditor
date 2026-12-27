@@ -117,6 +117,9 @@
               <div class="tb-divider" style="height:14px;"></div>
               <button class="btn-flat" id="btn-scene-frame" type="button" title="Frame selected / all (F)">Frame</button>
               <button class="btn-flat" id="btn-scene-reset" type="button" title="Reset camera">Reset Cam</button>
+              <div class="tb-divider" style="height:14px;"></div>
+              <button class="btn-flat" id="btn-scene-undo" type="button" disabled title="Undo scene edit (Ctrl+Z)">↶</button>
+              <button class="btn-flat" id="btn-scene-redo" type="button" disabled title="Redo scene edit (Ctrl+Y)">↷</button>
             </div>
             <div class="sub-group">
               <label class="scene-speed-wrap" title="Camera fly speed (hold Shift to sprint)">
@@ -204,6 +207,8 @@
               </label>
               <div class="tb-divider" style="height:14px;"></div>
               <button class="btn-flat active" id="btn-ui-highlight" type="button" title="Toggle selection highlight in preview">Highlight</button>
+              <button class="btn-flat" id="btn-ui-undo" type="button" disabled title="Undo UI edit (Ctrl+Z)">↶</button>
+              <button class="btn-flat" id="btn-ui-redo" type="button" disabled title="Redo UI edit (Ctrl+Y)">↷</button>
               <button class="btn-flat" id="btn-ui-reload" type="button" title="Reload UI files from disk">↻</button>
               <button class="primary" id="btn-ui-save" type="button" disabled style="height:20px;">Save HTML</button>
             </div>

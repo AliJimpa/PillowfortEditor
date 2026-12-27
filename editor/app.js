@@ -54,6 +54,8 @@ const els = {
   sceneAxes: document.getElementById('btn-scene-axes'),
   sceneFrame: document.getElementById('btn-scene-frame'),
   sceneReset: document.getElementById('btn-scene-reset'),
+  btnSceneUndo: document.getElementById('btn-scene-undo'),
+  btnSceneRedo: document.getElementById('btn-scene-redo'),
   sceneSpeed: document.getElementById('scene-speed'),
   sceneSpeedVal: document.getElementById('scene-speed-val'),
   hierList: document.getElementById('hierarchy-list'),
@@ -101,6 +103,8 @@ const els = {
   uiScale: document.getElementById('ui-scale'),
   uiScaleVal: document.getElementById('ui-scale-val'),
   btnUiHighlight: document.getElementById('btn-ui-highlight'),
+  btnUiUndo: document.getElementById('btn-ui-undo'),
+  btnUiRedo: document.getElementById('btn-ui-redo'),
   btnUiReload: document.getElementById('btn-ui-reload'),
   btnUiSave: document.getElementById('btn-ui-save'),
   btnUiAddDiv: document.getElementById('btn-ui-add-div'),
@@ -169,6 +173,9 @@ let sceneFiles = [];
 let sceneJsonElements = [];
 let sceneLiveObjects = [];
 let selectedHierId = null;
+const sceneUndoStack = [];
+const sceneRedoStack = [];
+let sceneSnapTimer = null;
 const logs = [];
 
 // File manager state
@@ -613,17 +620,92 @@ function makeVec3FieldGroup(label, vec, onChange) {
   return row;
 }
 
+function cloneSceneState(obj) {
+  return {
+    name: obj.name,
+    visible: obj.visible !== false,
+    position: { x: +(obj.position?.x ?? 0), y: +(obj.position?.y ?? 0), z: +(obj.position?.z ?? 0) },
+    rotation: { x: +(obj.rotation?.x ?? 0), y: +(obj.rotation?.y ?? 0), z: +(obj.rotation?.z ?? 0) },
+    scale: { x: +(obj.scale?.x ?? 1), y: +(obj.scale?.y ?? 1), z: +(obj.scale?.z ?? 1) },
+    properties: { ...(obj.properties || {}) },
+  };
+}
+
+function updateSceneUndoButtons() {
+  if (!els.btnSceneUndo || !els.btnSceneRedo) return;
+  els.btnSceneUndo.disabled = sceneUndoStack.length === 0;
+  els.btnSceneRedo.disabled = sceneRedoStack.length === 0;
+  els.btnSceneUndo.title = sceneUndoStack.length ? `Undo (${sceneUndoStack.length}) — Ctrl+Z` : 'Undo scene edit (Ctrl+Z)';
+  els.btnSceneRedo.title = sceneRedoStack.length ? `Redo (${sceneRedoStack.length}) — Ctrl+Y` : 'Redo scene edit (Ctrl+Y)';
+}
+
+function applySceneHistorySnapshot(rec, state) {
+  const el = rec.elRef;
+  el.name = state.name;
+  el.visible = state.visible;
+  el.position = { ...state.position };
+  el.rotation = { ...state.rotation };
+  el.scale = { ...state.scale };
+  el.properties = { ...state.properties };
+
+  if (el.sourceType === 'scene-manifest') {
+    sceneViewer.setMeshTransform(el.filePath, state);
+  } else if (el.sourceType === 'live-object') {
+    els.iframe.contentWindow?.postMessage({
+      type: 'editor:setSceneObject',
+      id: el.liveId,
+      name: state.name,
+      visible: state.visible,
+      position: state.position,
+      rotation: state.rotation,
+      scale: state.scale,
+    }, '*');
+  }
+  selectedHierId = el.id;
+  renderHierarchy(fmTreeData?.models || []);
+  renderElementInspector(el);
+}
+
+function undoScene() {
+  const rec = sceneUndoStack.pop();
+  if (!rec) return;
+  sceneRedoStack.push(rec);
+  updateSceneUndoButtons();
+  applySceneHistorySnapshot(rec, rec.before);
+  addLog('editor', 'info', `Scene Undo: ${rec.elRef.name}`);
+}
+
+function redoScene() {
+  const rec = sceneRedoStack.pop();
+  if (!rec) return;
+  sceneUndoStack.push(rec);
+  updateSceneUndoButtons();
+  applySceneHistorySnapshot(rec, rec.after);
+  addLog('editor', 'info', `Scene Redo: ${rec.elRef.name}`);
+}
+
+els.btnSceneUndo.addEventListener('click', undoScene);
+els.btnSceneRedo.addEventListener('click', redoScene);
+
 function renderElementInspector(el) {
   switchTab('inspector');
-  const draft = {
-    name: el.name,
-    visible: el.visible !== false,
-    position: { x: +(el.position?.x ?? 0), y: +(el.position?.y ?? 0), z: +(el.position?.z ?? 0) },
-    rotation: { x: +(el.rotation?.x ?? 0), y: +(el.rotation?.y ?? 0), z: +(el.rotation?.z ?? 0) },
-    scale: { x: +(el.scale?.x ?? 1), y: +(el.scale?.y ?? 1), z: +(el.scale?.z ?? 1) },
-    properties: { ...(el.properties || {}) },
-  };
+  const draft = cloneSceneState(el);
+  let lastCommitted = cloneSceneState(el);
   const originalSnap = JSON.stringify(draft);
+
+  const scheduleSceneHistory = () => {
+    clearTimeout(sceneSnapTimer);
+    const beforeRef = lastCommitted;
+    sceneSnapTimer = setTimeout(() => {
+      const afterState = cloneSceneState(draft);
+      if (JSON.stringify(beforeRef) === JSON.stringify(afterState)) return;
+      sceneUndoStack.push({ elRef: el, before: beforeRef, after: afterState });
+      if (sceneUndoStack.length > 60) sceneUndoStack.shift();
+      sceneRedoStack.length = 0;
+      lastCommitted = afterState;
+      updateSceneUndoButtons();
+    }, 220);
+  };
 
   const saveTargetLabel =
     el.sourceType === 'json-element' ? el.filePath
@@ -695,6 +777,7 @@ function renderElementInspector(el) {
       }, '*');
     }
     markDirty();
+    scheduleSceneHistory();
   };
 
   trBody.appendChild(makeVec3FieldGroup('Position', draft.position, pushLiveUpdate));
@@ -732,18 +815,18 @@ function renderElementInspector(el) {
         ctrl = document.createElement('input');
         ctrl.type = 'checkbox';
         ctrl.checked = v;
-        ctrl.addEventListener('change', () => { draft.properties[k] = ctrl.checked; markDirty(); });
+        ctrl.addEventListener('change', () => { draft.properties[k] = ctrl.checked; markDirty(); scheduleSceneHistory(); });
       } else if (typeof v === 'number') {
         ctrl = document.createElement('input');
         ctrl.type = 'number';
         ctrl.step = 'any';
         ctrl.value = v;
-        ctrl.addEventListener('input', () => { draft.properties[k] = parseFloat(ctrl.value) || 0; markDirty(); });
+        ctrl.addEventListener('input', () => { draft.properties[k] = parseFloat(ctrl.value) || 0; markDirty(); scheduleSceneHistory(); });
       } else {
         ctrl = document.createElement('input');
         ctrl.type = 'text';
         ctrl.value = v === null ? '' : String(v);
-        ctrl.addEventListener('input', () => { draft.properties[k] = ctrl.value; markDirty(); });
+        ctrl.addEventListener('input', () => { draft.properties[k] = ctrl.value; markDirty(); scheduleSceneHistory(); });
       }
       prow.append(pk, ctrl);
       prBody.appendChild(prow);
@@ -1444,6 +1527,11 @@ let uiSelectedIdx = null;
 let uiHoverIdx = null;
 let uiHighlightEnabled = true;
 let uiDirty = false;
+const uiUndoStack = [];
+const uiRedoStack = [];
+let uiLastSnapshot = null;
+let uiSnapTimer = null;
+let uiRestoringHistory = false;
 
 const UI_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'NOSCRIPT', 'TEMPLATE']);
 const UI_ENUM_STYLES = {
@@ -1500,10 +1588,94 @@ function colorToHex(raw, fallback = '#3a79c2') {
   return fallback;
 }
 
+function serializeUiHtml() {
+  if (!uiSourceDoc) return '';
+  return (uiHasDoctype ? '<!doctype html>\n' : '') + uiSourceDoc.documentElement.outerHTML;
+}
+
+function updateUiUndoButtons() {
+  if (!els.btnUiUndo || !els.btnUiRedo) return;
+  els.btnUiUndo.disabled = uiUndoStack.length === 0;
+  els.btnUiRedo.disabled = uiRedoStack.length === 0;
+  els.btnUiUndo.title = uiUndoStack.length ? `Undo (${uiUndoStack.length}) — Ctrl+Z` : 'Undo UI edit (Ctrl+Z)';
+  els.btnUiRedo.title = uiRedoStack.length ? `Redo (${uiRedoStack.length}) — Ctrl+Y` : 'Redo UI edit (Ctrl+Y)';
+}
+
+function resetUiHistory() {
+  clearTimeout(uiSnapTimer);
+  uiUndoStack.length = 0;
+  uiRedoStack.length = 0;
+  uiLastSnapshot = uiSourceDoc ? { html: serializeUiHtml(), selectedIdx: uiSelectedIdx } : null;
+  updateUiUndoButtons();
+}
+
+function commitUiSnapshot() {
+  if (uiRestoringHistory || !uiSourceDoc) return;
+  const html = serializeUiHtml();
+  if (uiLastSnapshot && uiLastSnapshot.html === html) return;
+  if (uiLastSnapshot) {
+    uiUndoStack.push(uiLastSnapshot);
+    if (uiUndoStack.length > 60) uiUndoStack.shift();
+    uiRedoStack.length = 0;
+  }
+  uiLastSnapshot = { html, selectedIdx: uiSelectedIdx };
+  updateUiUndoButtons();
+}
+
+function scheduleUiSnapshot() {
+  if (uiRestoringHistory || !uiSourceDoc) return;
+  clearTimeout(uiSnapTimer);
+  uiSnapTimer = setTimeout(commitUiSnapshot, 220);
+}
+
+function applyUiSnapshot(snap) {
+  if (!snap || !uiActiveHtmlPath) return;
+  uiRestoringHistory = true;
+  clearTimeout(uiSnapTimer);
+  try {
+    uiSourceDoc = new DOMParser().parseFromString(snap.html, 'text/html');
+    uiElementsList = buildUiElementsList(uiSourceDoc);
+    uiLastSnapshot = { html: snap.html, selectedIdx: snap.selectedIdx };
+    const nextIdx = snap.selectedIdx !== null && snap.selectedIdx < uiElementsList.length ? snap.selectedIdx : null;
+    uiSelectedIdx = nextIdx;
+    renderUiHierarchy();
+    els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, uiActiveHtmlPath);
+    if (nextIdx !== null && uiElementsList[nextIdx]) {
+      renderUiElementInspector(uiElementsList[nextIdx]);
+    }
+    setUiDirty(true);
+  } finally {
+    uiRestoringHistory = false;
+  }
+}
+
+function undoUi() {
+  if (uiSnapTimer) {
+    clearTimeout(uiSnapTimer);
+    commitUiSnapshot();
+  }
+  const prev = uiUndoStack.pop();
+  if (!prev) return;
+  if (uiLastSnapshot) uiRedoStack.push(uiLastSnapshot);
+  applyUiSnapshot(prev);
+  updateUiUndoButtons();
+  addLog('editor', 'info', 'UI Undo');
+}
+
+function redoUi() {
+  const next = uiRedoStack.pop();
+  if (!next) return;
+  if (uiLastSnapshot) uiUndoStack.push(uiLastSnapshot);
+  applyUiSnapshot(next);
+  updateUiUndoButtons();
+  addLog('editor', 'info', 'UI Redo');
+}
+
 function setUiDirty(dirty) {
   uiDirty = dirty;
   els.btnUiSave.disabled = !uiActiveHtmlPath || !dirty;
   els.btnUiSave.textContent = dirty ? 'Save HTML *' : 'Save HTML';
+  if (dirty && !uiRestoringHistory) scheduleUiSnapshot();
 }
 
 function getUiElementLabel(el) {
@@ -2220,6 +2392,7 @@ async function openUiHtmlFile(relPath) {
     uiElementsList = buildUiElementsList(uiSourceDoc);
     uiSelectedIdx = null;
     setUiDirty(false);
+    resetUiHistory();
 
     els.uiFileSelect.value = data.path;
     els.uiFilesList.querySelectorAll('.hier-item').forEach((r) => {
@@ -2303,6 +2476,24 @@ els.uiFileSelect.addEventListener('change', () => {
   if (els.uiFileSelect.value) selectUiFile(els.uiFileSelect.value);
 });
 els.btnUiSave.addEventListener('click', saveUiHtmlFile);
+els.btnUiUndo.addEventListener('click', undoUi);
+els.btnUiRedo.addEventListener('click', redoUi);
+
+// Global Undo / Redo shortcuts for UI and Scene tabs
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mod) return;
+  const k = e.key.toLowerCase();
+  if (activeView === 'ui') {
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoUi(); }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redoUi(); }
+  } else if (activeView === 'scene') {
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoScene(); }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redoScene(); }
+  }
+});
 els.btnUiReload.addEventListener('click', async () => {
   await loadUiFiles();
   if (uiActiveHtmlPath) await openUiHtmlFile(uiActiveHtmlPath);
@@ -3818,12 +4009,16 @@ async function loadProject(pathToLoad) {
     addLog('editor', 'info', `Loaded project: ${data.path}`);
     if (isPlaying) startPreview();
     selectedHierId = null;
+    sceneUndoStack.length = 0;
+    sceneRedoStack.length = 0;
+    updateSceneUndoButtons();
     sceneLiveObjects = [];
     uiActiveHtmlPath = null;
     uiSourceDoc = null;
     uiElementsList = [];
     uiSelectedIdx = null;
     setUiDirty(false);
+    resetUiHistory();
     await discoverSceneData();
     await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles(), loadUiFiles(), loadReferences()]);
 
