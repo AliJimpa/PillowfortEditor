@@ -4,6 +4,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import * as nodeModule from 'node:module';
+
+const stripTsFn = typeof nodeModule.stripTypeScriptTypes === 'function'
+  ? nodeModule.stripTypeScriptTypes
+  : null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -280,6 +285,7 @@ let activeBuildProcess = null;
 let activeBuildCancelled = false;
 let isBuilding = false;
 let lastArtifactPath = null;
+let tsLiveMode = false;
 const sseClients = new Set();
 
 function sendJson(res, status, data) {
@@ -758,6 +764,11 @@ function injectPreviewBridge(html) {
       return orig.apply(console, arguments);
     };
   });
+  try {
+    if (window.parent && window.parent !== window) {
+      parent.postMessage({ type: 'editor:bridgeReady', url: location.pathname }, '*');
+    }
+  } catch (_) {}
   window.addEventListener('error', function (e) {
     send('error', [e.message + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : '')]);
   });
@@ -1004,7 +1015,165 @@ function injectPreviewBridge(html) {
   return `${bridge}\n${html}`;
 }
 
+function findTsEntry(projectPath) {
+  const candidates = [
+    'src/main.ts',
+    'src/index.ts',
+    'src/app.ts',
+    'src/game.ts',
+    'main.ts',
+    'index.ts',
+    'src/main.tsx',
+    'src/index.tsx',
+  ];
+  for (const rel of candidates) {
+    if (fileExists(path.join(projectPath, rel))) return rel;
+  }
+  // Fallback: look in src/ for a .ts file calling boot() or window.game
+  const srcDir = path.join(projectPath, 'src');
+  if (isDir(srcDir)) {
+    try {
+      for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        if (ent.isFile() && /\.(ts|tsx|mts)$/i.test(ent.name) && !ent.name.endsWith('.d.ts')) {
+          const text = fs.readFileSync(path.join(srcDir, ent.name), 'utf8');
+          if (/window\.game|DOMContentLoaded|function\s+boot\b/.test(text)) {
+            return `src/${ent.name}`;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function resolveTsRelativeTarget(absFromFile, spec) {
+  const baseDir = path.dirname(absFromFile);
+  const direct = path.resolve(baseDir, spec);
+  const exts = ['', '.ts', '.mts', '.tsx', '.js', '.mjs', '/index.ts', '/index.js'];
+  for (const ext of exts) {
+    const candidate = direct + ext;
+    if (fileExists(candidate) && !isDir(candidate)) {
+      const root = path.resolve(activeProjectPath);
+      const rootNorm = IS_WIN ? root.toLowerCase() : root;
+      const candNorm = IS_WIN ? candidate.toLowerCase() : candidate;
+      const sep = path.sep;
+      if (candNorm.startsWith(rootNorm.endsWith(sep) ? rootNorm : rootNorm + sep)) {
+        return spec + ext;
+      }
+    }
+  }
+  return spec;
+}
+
+function extractImportedNames(specClause) {
+  const names = new Set();
+  const braceMatch = specClause.match(/\{([\s\S]*?)\}/);
+  if (braceMatch) {
+    for (const part of braceMatch[1].split(',')) {
+      const cleaned = part.trim().replace(/^type\s+/, '');
+      if (!cleaned) continue;
+      // "orig as alias" -> export name is "orig"
+      const orig = cleaned.split(/\s+as\s+/)[0].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(orig)) names.add(orig);
+    }
+  }
+  return Array.from(names);
+}
+
+function rewriteTsImports(jsCode, absFilePath, projectRoot) {
+  // 1) Rewrite relative extensionless imports (e.g. './canvasBg' -> './canvasBg.ts')
+  let out = jsCode.replace(
+    /(\b(?:from|import)\s+['"])(\.\.?\/[^'"]+)(['"])/g,
+    (_, pre, spec, post) => `${pre}${resolveTsRelativeTarget(absFilePath, spec)}${post}`,
+  );
+
+  // 2) Shim missing bare @pillowfort/* imports if not in local node_modules
+  out = out.replace(
+    /(\bimport\s+((?:(?!\bimport\b|\bfrom\b)[^;])*?)\s+from\s+['"])(@pillowfort\/[^'"]+)(['"])/g,
+    (full, pre, clause, spec, post) => {
+      const nmCandidate = path.join(projectRoot, 'node_modules', spec);
+      if (fileExists(nmCandidate) || fileExists(nmCandidate + '.js') || fileExists(nmCandidate + '.mjs')) {
+        return full;
+      }
+      const names = extractImportedNames(clause);
+      const q = names.length ? `?exports=${encodeURIComponent(names.join(','))}` : '';
+      return `${pre}/preview/__pf_shim__/${encodeURIComponent(spec)}${q}${post}`;
+    },
+  );
+
+  // Also handle side-effect import '@pillowfort/...'
+  out = out.replace(
+    /(\bimport\s+['"])(@pillowfort\/[^'"]+)(['"])/g,
+    (full, pre, spec, post) => `${pre}/preview/__pf_shim__/${encodeURIComponent(spec)}${post}`,
+  );
+
+  return out;
+}
+
+function generateShimModule(spec, exportNames) {
+  const safeExports = (exportNames || []).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n !== 'default');
+  const exportLines = safeExports.map((n) => `export const ${n} = __pfMakeStub(${JSON.stringify(n)});`).join('\n');
+  return `
+// Auto-generated TS Live shim for missing package: ${spec}
+function __pfMakeStub(label) {
+  const fn = function () { return __pfMakeStub(label + '()'); };
+  return new Proxy(fn, {
+    get(_t, prop) {
+      if (prop === 'then') return undefined;
+      if (prop === Symbol.toPrimitive) return () => 0;
+      if (prop === 'toString' || prop === 'valueOf') return () => '';
+      if (prop === 'isMuted' || prop === 'toggleMute') return () => false;
+      if (prop === 'muted') return false;
+      if (prop === 'load' || prop === 'preload' || prop === 'init' || prop === 'unlock') {
+        return () => Promise.resolve(__pfMakeStub(label + '.' + prop + '()'));
+      }
+      return __pfMakeStub(label + '.' + String(prop));
+    },
+    construct() { return __pfMakeStub('new ' + label); },
+    apply() { return __pfMakeStub(label + '()'); },
+  });
+}
+console.warn(${JSON.stringify(`[TS Live] Shimmed "${spec}" (${safeExports.length ? safeExports.join(', ') : 'default'}) — no local package installed.`)});
+export default __pfMakeStub(${JSON.stringify(spec)});
+${exportLines}
+`;
+}
+
+function injectTsLiveEntry(html, tsEntry) {
+  // If HTML already explicitly loads a .ts/.tsx script, keep it as-is
+  if (/<script[^>]+src=["'][^"']+\.tsx?["']/i.test(html)) {
+    return html;
+  }
+  // Remove pre-built app scripts while preserving importmap & editor bridge
+  const stripped = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs) => {
+    if (/data-local-editor-bridge/i.test(attrs)) return full;
+    if (/type\s*=\s*["']importmap["']/i.test(attrs)) return full;
+    return '';
+  });
+  const tag = `<script type="module" data-ts-live="true" src="/preview/${tsEntry}?t=${Date.now()}"></script>`;
+  if (/<\/body>/i.test(stripped)) {
+    return stripped.replace(/<\/body>/i, `${tag}\n</body>`);
+  }
+  return `${stripped}\n${tag}`;
+}
+
 function servePreview(req, res, pathname) {
+  // Auto-shim missing @pillowfort/* packages when running in TS Live Mode
+  if (pathname.startsWith('/preview/__pf_shim__/')) {
+    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    const spec = decodeURIComponent(pathname.slice('/preview/__pf_shim__/'.length));
+    const exportsParam = reqUrl.searchParams.get('exports') || '';
+    const exportNames = exportsParam ? exportsParam.split(',').filter(Boolean) : [];
+    res.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(generateShimModule(spec, exportNames));
+    return;
+  }
+
   const relRaw = decodeURIComponent(pathname.replace(/^\/preview\/?/, ''));
   const entry = findEntryHtml(activeProjectPath) || 'index.html';
   let relPath = relRaw || entry;
@@ -1027,6 +1196,17 @@ function servePreview(req, res, pathname) {
     }
   }
 
+  // In TS Live Mode, also resolve extensionless imports (e.g. /preview/src/canvasBg -> src/canvasBg.ts)
+  if (tsLiveMode && (!fileExists(fullPath) || isDir(fullPath))) {
+    for (const tryExt of ['.ts', '.mts', '.tsx', '.js', '.mjs']) {
+      const candidate = fullPath + tryExt;
+      if (candidate.startsWith(rootWithSep) && fileExists(candidate) && !isDir(candidate)) {
+        fullPath = candidate;
+        break;
+      }
+    }
+  }
+
   if (!fileExists(fullPath) || isDir(fullPath)) {
     res.writeHead(404);
     res.end(`Not found: ${relPath}`);
@@ -1036,8 +1216,45 @@ function servePreview(req, res, pathname) {
   const ext = path.extname(fullPath).toLowerCase();
   const mime = MIME_TYPES[ext] || 'application/octet-stream';
 
+  if (tsLiveMode && (ext === '.ts' || ext === '.mts' || ext === '.tsx')) {
+    if (!stripTsFn) {
+      const msg = `Node.js ${process.version} does not support built-in TypeScript stripping.`;
+      emitLog('error', msg, 'editor');
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(`console.error(${JSON.stringify(msg)});`);
+      return;
+    }
+    try {
+      const rawTs = fs.readFileSync(fullPath, 'utf8');
+      const stripped = stripTsFn(rawTs, { mode: 'strip' });
+      const js = rewriteTsImports(stripped, fullPath, path.resolve(activeProjectPath));
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(js);
+      return;
+    } catch (err) {
+      const relErr = toPosix(path.relative(path.resolve(activeProjectPath), fullPath));
+      const msg = `TS Live strip failed in ${relErr}: ${err.message}`;
+      emitLog('error', msg, 'editor');
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(`console.error(${JSON.stringify(msg)});`);
+      return;
+    }
+  }
+
   if (ext === '.html' || ext === '.htm') {
-    const html = fs.readFileSync(fullPath, 'utf8');
+    let html = fs.readFileSync(fullPath, 'utf8');
+    if (tsLiveMode) {
+      const tsEntry = findTsEntry(activeProjectPath);
+      if (tsEntry) {
+        html = injectTsLiveEntry(html, tsEntry);
+      }
+    }
     const injected = injectPreviewBridge(html);
     res.writeHead(200, {
       'Content-Type': mime,
@@ -2020,12 +2237,31 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/preview/ts-live') {
+      const body = await readJsonBody(req);
+      tsLiveMode = Boolean(body.enabled);
+      const tsEntry = findTsEntry(activeProjectPath);
+      if (tsLiveMode && !stripTsFn) {
+        sendJson(res, 500, { ok: false, error: `Node ${process.version} lacks stripTypeScriptTypes` });
+        return;
+      }
+      if (tsLiveMode) {
+        emitLog('info', tsEntry ? `TS Live Mode ON — entry: ${tsEntry}` : 'TS Live Mode ON — no src/main.ts entry found (will still transpile requested .ts files)', 'editor');
+      } else {
+        emitLog('info', 'TS Live Mode OFF — playing normal index.html', 'editor');
+      }
+      sendJson(res, 200, { ok: true, enabled: tsLiveMode, tsEntry, supported: Boolean(stripTsFn) });
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/info') {
       sendJson(res, 200, {
         defaultProjectPath: activeProjectPath,
         isBuilding,
         lastArtifactPath,
         platform: process.platform,
+        tsLiveMode,
+        tsEntry: findTsEntry(activeProjectPath),
       });
       return;
     }

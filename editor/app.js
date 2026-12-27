@@ -18,6 +18,7 @@ const els = {
   btnOpenOutput: document.getElementById('btn-open-output'),
   btnAdbInstall: document.getElementById('btn-adb-install'),
   btnOpenTab: document.getElementById('btn-open-tab'),
+  btnTsLive: document.getElementById('btn-ts-live'),
   btnOpenProject: document.getElementById('btn-open-project'),
   btnRecheckTools: document.getElementById('btn-recheck-tools'),
   btnClearLogs: document.getElementById('btn-clear-logs'),
@@ -116,6 +117,7 @@ let lastArtifactPath = null;
 let logFilter = 'all';
 let activeView = 'scene';
 let sceneMode = 'assets'; // 'assets' | 'live'
+let tsLiveEnabled = false;
 let sceneManifest = { version: 1, objects: {} };
 let sceneJsonElements = [];
 let sceneLiveObjects = [];
@@ -1777,6 +1779,27 @@ els.btnOpenProject.addEventListener('click', async () => {
     body: JSON.stringify({ path: currentProject.path }),
   });
 });
+els.btnTsLive.addEventListener('click', async () => {
+  const next = !tsLiveEnabled;
+  try {
+    const res = await fetch('/api/preview/ts-live', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to toggle TS Live');
+    tsLiveEnabled = Boolean(data.enabled);
+    els.btnTsLive.classList.toggle('active', tsLiveEnabled);
+    els.btnTsLive.textContent = tsLiveEnabled ? '⚡ TS Live: ON' : '⚡ TS Live';
+    if (currentProject?.entryHtml) {
+      startPreview();
+    }
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+});
+
 els.btnOpenTab.addEventListener('click', () => {
   if (!currentProject?.entryHtml) return;
   window.open(`/preview/${currentProject.entryHtml}`, '_blank');
@@ -1974,7 +1997,9 @@ els.evalInput.addEventListener('keydown', (e) => {
 window.addEventListener('message', (e) => {
   const d = e.data;
   if (!d || typeof d !== 'object') return;
-  if (d.type === 'editor:console') {
+  if (d.type === 'editor:bridgeReady') {
+    addLog('editor', 'success', `Preview bridge connected: ${d.url || ''}`);
+  } else if (d.type === 'editor:console') {
     addLog('game', d.level || 'log', d.message);
   } else if (d.type === 'editor:sceneData') {
     sceneLiveObjects = Array.isArray(d.objects) ? d.objects : [];
@@ -2046,6 +2071,9 @@ evt.addEventListener('buildDone', async (e) => {
   try {
     const res = await fetch('/api/info');
     const info = await res.json();
+    tsLiveEnabled = Boolean(info.tsLiveMode);
+    els.btnTsLive.classList.toggle('active', tsLiveEnabled);
+    els.btnTsLive.textContent = tsLiveEnabled ? '⚡ TS Live: ON' : '⚡ TS Live';
     if (info.defaultProjectPath) {
       els.projectPath.value = info.defaultProjectPath;
       await loadProject(info.defaultProjectPath);
