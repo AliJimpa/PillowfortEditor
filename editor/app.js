@@ -1,0 +1,2091 @@
+import { SceneViewer } from '/editor/scene-viewer.js';
+
+const els = {
+  shell: document.getElementById('editor-shell'),
+  splitterV: document.getElementById('splitter-v'),
+  splitterH: document.getElementById('splitter-h'),
+
+  projectPath: document.getElementById('project-path'),
+  btnBrowse: document.getElementById('btn-browse'),
+  btnLoad: document.getElementById('btn-load'),
+  btnPlay: document.getElementById('btn-play'),
+  btnBuildPlay: document.getElementById('btn-build-play'),
+  btnIdlePlay: document.getElementById('btn-idle-play'),
+  btnReload: document.getElementById('btn-reload'),
+  btnStop: document.getElementById('btn-stop'),
+  btnBuildTop: document.getElementById('btn-build-top'),
+  btnBuildAndroid: document.getElementById('btn-build-android'),
+  btnCancelBuild: document.getElementById('btn-cancel-build'),
+  btnOpenOutput: document.getElementById('btn-open-output'),
+  btnAdbInstall: document.getElementById('btn-adb-install'),
+  btnOpenTab: document.getElementById('btn-open-tab'),
+  btnOpenProject: document.getElementById('btn-open-project'),
+  btnRecheckTools: document.getElementById('btn-recheck-tools'),
+  btnClearLogs: document.getElementById('btn-clear-logs'),
+  btnEval: document.getElementById('btn-eval'),
+  logicRefresh: document.getElementById('btn-logic-refresh'),
+  logicFileSelect: document.getElementById('logic-file-select'),
+  logicEditFile: document.getElementById('btn-logic-edit-file'),
+  logicFnSelect: document.getElementById('logic-fn-select'),
+  logicFnParams: document.getElementById('logic-fn-params'),
+  logicFnArgs: document.getElementById('logic-fn-args'),
+  btnRunFn: document.getElementById('btn-run-fn'),
+  logicFnOutput: document.getElementById('logic-fn-output'),
+  rtFps: document.getElementById('rt-fps'),
+  rtUptime: document.getElementById('rt-uptime'),
+  playerStatusGrid: document.getElementById('player-status-grid'),
+  gameStateSection: document.getElementById('game-state-section'),
+  gameStateGrid: document.getElementById('game-state-grid'),
+
+  frameShell: document.getElementById('frame-shell'),
+  iframe: document.getElementById('preview-frame'),
+  idleState: document.getElementById('idle-state'),
+  idleSub: document.getElementById('idle-sub'),
+  stageName: document.getElementById('stage-project-name'),
+  stageEntry: document.getElementById('stage-entry-badge'),
+
+  sceneCanvas: document.getElementById('scene-canvas'),
+  sceneLiveFrame: document.getElementById('scene-live-frame'),
+  sceneModeAssets: document.getElementById('btn-scene-mode-assets'),
+  sceneModeLive: document.getElementById('btn-scene-mode-live'),
+  sceneGizmo: document.getElementById('scene-gizmo'),
+  sceneHud: document.getElementById('scene-hud'),
+  sceneStatus: document.getElementById('scene-status'),
+  sceneShading: document.getElementById('scene-shading'),
+  sceneGrid: document.getElementById('btn-scene-grid'),
+  sceneAxes: document.getElementById('btn-scene-axes'),
+  sceneFrame: document.getElementById('btn-scene-frame'),
+  sceneReset: document.getElementById('btn-scene-reset'),
+  sceneSpeed: document.getElementById('scene-speed'),
+  sceneSpeedVal: document.getElementById('scene-speed-val'),
+  hierList: document.getElementById('hierarchy-list'),
+  hierCount: document.getElementById('hier-count'),
+  btnLoadAllModels: document.getElementById('btn-load-all-models'),
+  btnClearScene: document.getElementById('btn-clear-scene'),
+
+  codeTabLabel: document.getElementById('code-tab-label'),
+  codeDirtyDot: document.getElementById('code-dirty-dot'),
+  codeFilePath: document.getElementById('code-file-path'),
+  codeTextarea: document.getElementById('code-textarea'),
+  codeGutter: document.getElementById('code-gutter'),
+  codeEmpty: document.getElementById('code-empty'),
+  btnCodeSave: document.getElementById('btn-code-save'),
+  btnCodeSavePlay: document.getElementById('btn-code-save-play'),
+  btnCodeRevert: document.getElementById('btn-code-revert'),
+
+  inspectorContent: document.getElementById('inspector-content'),
+
+  fmBreadcrumbs: document.getElementById('fm-breadcrumbs'),
+  fmSearch: document.getElementById('fm-search'),
+  fmShowHidden: document.getElementById('fm-show-hidden'),
+  fmModeGrid: document.getElementById('fm-mode-grid'),
+  fmModeList: document.getElementById('fm-mode-list'),
+  fmNewFile: document.getElementById('fm-new-file'),
+  fmRefresh: document.getElementById('fm-refresh'),
+  fmCategories: document.getElementById('fm-categories'),
+  fmContent: document.getElementById('fm-content'),
+
+  appName: document.getElementById('app-name'),
+  appId: document.getElementById('app-id'),
+  buildMode: document.getElementById('build-mode'),
+  optNpmBuild: document.getElementById('opt-npm-build'),
+  sdkOverride: document.getElementById('sdk-override'),
+  javaOverride: document.getElementById('java-override'),
+  cdnWarning: document.getElementById('cdn-warning'),
+  toolchainList: document.getElementById('toolchain-list'),
+
+  consoleBody: document.getElementById('console-body'),
+  consoleCountAll: document.getElementById('console-count-all'),
+  consoleCountErr: document.getElementById('console-count-err'),
+  buildSpinner: document.getElementById('build-spinner'),
+  buildPhase: document.getElementById('build-phase'),
+  handleBadge: document.getElementById('handle-badge'),
+  evalInput: document.getElementById('eval-input'),
+  evalOutput: document.getElementById('eval-output'),
+
+  modalBackdrop: document.getElementById('modal-backdrop'),
+  modalTitle: document.getElementById('modal-title'),
+  modalBody: document.getElementById('modal-body'),
+  modalCancel: document.getElementById('modal-cancel'),
+  modalOk: document.getElementById('modal-ok'),
+};
+
+// State
+let currentProject = null;
+let isPlaying = false;
+let lastArtifactPath = null;
+let logFilter = 'all';
+let activeView = 'scene';
+let sceneMode = 'assets'; // 'assets' | 'live'
+let sceneManifest = { version: 1, objects: {} };
+let sceneJsonElements = [];
+let sceneLiveObjects = [];
+let selectedHierId = null;
+const logs = [];
+
+// File manager state
+let fmDir = '';
+let fmCategory = 'all';
+let fmQuery = '';
+let fmViewMode = 'grid';
+let fmShowHidden = false;
+let fmSelectedItem = null;
+let fmTreeData = null;
+let fmItems = [];
+let fmSearchTimer = null;
+
+// Code editor state
+let openCodePath = null;
+let openCodeOriginal = '';
+let codeDirty = false;
+
+// Initialize 3D Scene Viewer
+const sceneViewer = new SceneViewer(
+  els.sceneCanvas,
+  els.sceneGizmo,
+  els.sceneHud,
+  ({ modelCount, triangles, selected }) => {
+    if (modelCount === 0) {
+      els.sceneStatus.textContent = 'Reference Cube (select a .glb / .obj model to preview)';
+    } else if (selected && modelCount === 1) {
+      els.sceneStatus.textContent = `${selected.name} · ${triangles.toLocaleString()} tris`;
+    } else {
+      els.sceneStatus.textContent = `${modelCount} model(s) loaded · ${triangles.toLocaleString()} tris`;
+    }
+  },
+);
+sceneViewer.setActive(true);
+
+// Helpers
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatShortDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function getCategoryGlyph(cat, ext) {
+  if (cat === 'folder') return '📁';
+  if (cat === 'code') return ext === '.ts' || ext === '.tsx' ? 'TS' : 'JS';
+  if (cat === 'model') return '◇';
+  if (cat === 'texture') return '▣';
+  if (cat === 'audio') return '♪';
+  if (cat === 'html') return '<>';
+  if (cat === 'style') return '#';
+  if (cat === 'data') return '{}';
+  return '·';
+}
+
+function showModal({ title, bodyHtml, okText = 'OK', danger = false, focusSelector = null }) {
+  return new Promise((resolve) => {
+    els.modalTitle.textContent = title;
+    els.modalBody.innerHTML = bodyHtml;
+    els.modalOk.textContent = okText;
+    els.modalOk.className = danger ? 'danger' : 'primary';
+    els.modalBackdrop.classList.add('open');
+
+    const focusEl = focusSelector ? els.modalBody.querySelector(focusSelector) : els.modalBody.querySelector('input');
+    if (focusEl) setTimeout(() => { focusEl.focus(); focusEl.select?.(); }, 10);
+
+    const cleanup = (val) => {
+      els.modalBackdrop.classList.remove('open');
+      els.modalOk.removeEventListener('click', onOk);
+      els.modalCancel.removeEventListener('click', onCancel);
+      els.modalBackdrop.removeEventListener('keydown', onKey);
+      resolve(val);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onKey = (e) => {
+      if (e.key === 'Enter') onOk();
+      if (e.key === 'Escape') onCancel();
+    };
+    els.modalOk.addEventListener('click', onOk);
+    els.modalCancel.addEventListener('click', onCancel);
+    els.modalBackdrop.addEventListener('keydown', onKey);
+  });
+}
+
+// ============================================================
+// Splitters (Drag to resize Inspector & Bottom Dock)
+// ============================================================
+let draggingSplit = null;
+els.splitterV.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  draggingSplit = 'v';
+  els.splitterV.classList.add('dragging');
+});
+els.splitterH.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  draggingSplit = 'h';
+  els.splitterH.classList.add('dragging');
+});
+window.addEventListener('mousemove', (e) => {
+  if (!draggingSplit) return;
+  if (draggingSplit === 'v') {
+    const w = Math.max(230, Math.min(580, window.innerWidth - e.clientX));
+    document.documentElement.style.setProperty('--sidebar-w', `${w}px`);
+    sceneViewer.resize();
+  } else if (draggingSplit === 'h') {
+    const h = Math.max(130, Math.min(window.innerHeight - 200, window.innerHeight - e.clientY));
+    document.documentElement.style.setProperty('--bottom-h', `${h}px`);
+    sceneViewer.resize();
+  }
+});
+window.addEventListener('mouseup', () => {
+  if (draggingSplit) {
+    els.splitterV.classList.remove('dragging');
+    els.splitterH.classList.remove('dragging');
+    draggingSplit = null;
+    sceneViewer.resize();
+  }
+});
+window.addEventListener('resize', () => sceneViewer.resize());
+
+// ============================================================
+// Console Logging
+// ============================================================
+function updateConsoleCounts() {
+  els.consoleCountAll.textContent = logs.length;
+  const errCount = logs.filter((l) => l.level === 'error').length;
+  if (errCount > 0) {
+    els.consoleCountErr.style.display = 'inline-block';
+    els.consoleCountErr.textContent = errCount;
+  } else {
+    els.consoleCountErr.style.display = 'none';
+  }
+}
+
+function addLog(source, level, message, time) {
+  const entry = {
+    source,
+    level,
+    message: String(message),
+    time: time || new Date().toLocaleTimeString(),
+  };
+  logs.push(entry);
+  if (logs.length > 1000) logs.shift();
+  updateConsoleCounts();
+  if (matchesFilter(entry)) appendLogElement(entry);
+}
+
+function matchesFilter(entry) {
+  if (logFilter === 'all') return true;
+  if (logFilter === 'error') return entry.level === 'error' || entry.level === 'warn';
+  return entry.source === logFilter;
+}
+
+function appendLogElement(entry) {
+  const row = document.createElement('div');
+  row.className = 'log-line';
+  const t = document.createElement('span');
+  t.className = 'log-time';
+  t.textContent = entry.time;
+  const s = document.createElement('span');
+  s.className = `log-src ${entry.source}`;
+  s.textContent = entry.source;
+  const m = document.createElement('span');
+  m.className = `log-msg ${entry.level}`;
+  m.textContent = entry.message;
+  row.append(t, s, m);
+  els.consoleBody.appendChild(row);
+  els.consoleBody.scrollTop = els.consoleBody.scrollHeight;
+}
+
+function rerenderLogs() {
+  els.consoleBody.innerHTML = '';
+  for (const entry of logs) {
+    if (matchesFilter(entry)) appendLogElement(entry);
+  }
+}
+
+// Log every meaningful button click in the editor under source 'editor'
+document.addEventListener('click', (e) => {
+  const btn = e.target?.closest?.('button');
+  if (!btn || btn.disabled) return;
+  if (btn.id === 'btn-clear-logs' || btn.classList.contains('filter-btn')) return;
+  const label = (btn.innerText || btn.title || btn.id || 'button').replace(/\s+/g, ' ').trim();
+  if (label) addLog('editor', 'info', `[Click] ${label}`);
+}, true);
+
+// ============================================================
+// Tab Switching
+// ============================================================
+function switchView(name) {
+  activeView = name;
+  document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  document.querySelectorAll('.view-pane').forEach((p) => p.classList.toggle('active', p.id === `view-${name}`));
+  sceneViewer.setActive(name === 'scene' && sceneMode === 'assets');
+}
+
+function setSceneMode(mode) {
+  sceneMode = mode;
+  els.sceneModeAssets.classList.toggle('active', mode === 'assets');
+  els.sceneModeLive.classList.toggle('active', mode === 'live');
+  if (mode === 'live') {
+    sceneViewer.setActive(false);
+    if (currentProject?.entryHtml) {
+      els.sceneLiveFrame.src = `/preview/${currentProject.entryHtml}?scenePreview=1&t=${Date.now()}`;
+      els.sceneLiveFrame.classList.add('active');
+      els.sceneStatus.textContent = `Live Scene: ${currentProject.entryHtml}`;
+    } else {
+      els.sceneLiveFrame.classList.remove('active');
+      els.sceneLiveFrame.src = 'about:blank';
+      els.sceneStatus.textContent = 'No index.html found for Live Scene.';
+    }
+  } else {
+    els.sceneLiveFrame.classList.remove('active');
+    els.sceneLiveFrame.src = 'about:blank';
+    sceneViewer.setActive(activeView === 'scene');
+    if (sceneViewer.meshes.length > 0) {
+      els.sceneStatus.textContent = `${sceneViewer.meshes.length} model(s) loaded · ${sceneViewer.totalTriangles.toLocaleString()} tris`;
+    } else {
+      els.sceneStatus.textContent = 'Reference Cube (no .glb / .gltf / .obj models in project)';
+    }
+  }
+}
+
+els.sceneModeAssets.addEventListener('click', () => setSceneMode('assets'));
+els.sceneModeLive.addEventListener('click', () => setSceneMode('live'));
+
+function switchTab(name) {
+  document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+}
+
+function switchBottom(name) {
+  document.querySelectorAll('[data-bottom]').forEach((b) => b.classList.toggle('active', b.dataset.bottom === name));
+  document.querySelectorAll('.bottom-pane').forEach((p) => p.classList.toggle('active', p.id === `bottom-${name}`));
+}
+
+document.querySelectorAll('[data-view]').forEach((btn) => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
+});
+document.querySelectorAll('[data-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+document.querySelectorAll('[data-bottom]').forEach((btn) => {
+  btn.addEventListener('click', () => switchBottom(btn.dataset.bottom));
+});
+document.querySelectorAll('.filter-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    logFilter = btn.dataset.filter;
+    document.querySelectorAll('.filter-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    rerenderLogs();
+  });
+});
+document.querySelectorAll('.aspect-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.aspect;
+    document.querySelectorAll('.aspect-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    els.frameShell.classList.remove('landscape', 'fill');
+    if (mode === 'landscape') els.frameShell.classList.add('landscape');
+    if (mode === 'fill') els.frameShell.classList.add('fill');
+  });
+});
+
+// ============================================================
+// Scene View Controls
+// ============================================================
+els.sceneShading.addEventListener('change', () => {
+  sceneViewer.shadingMode = els.sceneShading.value;
+  sceneViewer.renderOnce();
+});
+els.sceneGrid.addEventListener('click', () => {
+  sceneViewer.showGrid = !sceneViewer.showGrid;
+  els.sceneGrid.classList.toggle('active', sceneViewer.showGrid);
+  sceneViewer.renderOnce();
+});
+els.sceneAxes.addEventListener('click', () => {
+  sceneViewer.showAxes = !sceneViewer.showAxes;
+  els.sceneAxes.classList.toggle('active', sceneViewer.showAxes);
+  sceneViewer.renderOnce();
+});
+els.sceneFrame.addEventListener('click', () => sceneViewer.frameAll());
+els.sceneReset.addEventListener('click', () => sceneViewer.resetCamera());
+els.sceneSpeed.addEventListener('input', () => {
+  const val = parseFloat(els.sceneSpeed.value);
+  sceneViewer.moveSpeed = val;
+  els.sceneSpeedVal.textContent = val.toFixed(1);
+});
+
+els.btnLoadAllModels.addEventListener('click', async () => {
+  const models = fmTreeData?.models || [];
+  if (!models.length) return addLog('editor', 'warn', 'No 3D models found in project.');
+  try {
+    switchView('scene');
+    setSceneMode('assets');
+    const count = await sceneViewer.loadAllModels(models, sceneManifest);
+    renderHierarchy(models);
+    addLog('editor', 'info', `Loaded ${count} 3D model(s) into Scene View.`);
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+});
+
+els.btnClearScene.addEventListener('click', () => {
+  sceneViewer.clearModels();
+  selectedHierId = null;
+  document.querySelectorAll('.hier-item').forEach((el) => el.classList.remove('active'));
+});
+
+async function discoverSceneData() {
+  try {
+    const res = await fetch('/api/scene/discover');
+    if (!res.ok) return;
+    const data = await res.json();
+    sceneManifest = data.manifest || { version: 1, objects: {} };
+    sceneJsonElements = data.jsonElements || [];
+    const manifestCount = Object.keys(sceneManifest.objects || {}).length;
+    addLog('editor', 'info', `Scene scan complete: ${sceneJsonElements.length} JSON element(s), ${manifestCount} saved manifest object(s).`);
+  } catch (err) {
+    addLog('editor', 'warn', `Scene discover failed: ${err.message}`);
+  }
+}
+
+function makeVec3FieldGroup(label, vec, onChange) {
+  const row = document.createElement('div');
+  row.className = 'u-vec3-row';
+  const lbl = document.createElement('div');
+  lbl.className = 'u-vec3-label';
+  lbl.textContent = label;
+  const fields = document.createElement('div');
+  fields.className = 'u-vec3-fields';
+
+  const axes = [
+    ['x', 'X', 'ax-x'],
+    ['y', 'Y', 'ax-y'],
+    ['z', 'Z', 'ax-z'],
+  ];
+
+  const inputs = {};
+  for (const [axis, text, cls] of axes) {
+    const wrap = document.createElement('div');
+    wrap.className = 'u-axis-field';
+    const tag = document.createElement('span');
+    tag.className = `u-axis-tag ${cls}`;
+    tag.textContent = text;
+    tag.title = `Drag left/right to scrub ${label} ${text}`;
+
+    const inp = document.createElement('input');
+    inp.type = 'number';
+    inp.step = label === 'Rotation' ? '1' : '0.1';
+    inp.value = Number(vec[axis] ?? 0);
+    inputs[axis] = inp;
+
+    const emit = () => {
+      vec[axis] = parseFloat(inp.value) || 0;
+      onChange(vec);
+    };
+    inp.addEventListener('input', emit);
+
+    // Unity-style horizontal drag scrubbing on X / Y / Z badge
+    tag.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startVal = parseFloat(inp.value) || 0;
+      const baseStep = label === 'Rotation' ? 0.5 : 0.05;
+      const onMove = (me) => {
+        const mult = me.shiftKey ? 5 : me.altKey ? 0.2 : 1;
+        const next = +(startVal + (me.clientX - startX) * baseStep * mult).toFixed(3);
+        inp.value = next;
+        vec[axis] = next;
+        onChange(vec);
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    wrap.append(tag, inp);
+    fields.appendChild(wrap);
+  }
+
+  row.append(lbl, fields);
+  return row;
+}
+
+function renderElementInspector(el) {
+  switchTab('inspector');
+  const draft = {
+    name: el.name,
+    visible: el.visible !== false,
+    position: { x: +(el.position?.x ?? 0), y: +(el.position?.y ?? 0), z: +(el.position?.z ?? 0) },
+    rotation: { x: +(el.rotation?.x ?? 0), y: +(el.rotation?.y ?? 0), z: +(el.rotation?.z ?? 0) },
+    scale: { x: +(el.scale?.x ?? 1), y: +(el.scale?.y ?? 1), z: +(el.scale?.z ?? 1) },
+    properties: { ...(el.properties || {}) },
+  };
+  const originalSnap = JSON.stringify(draft);
+
+  const saveTargetLabel =
+    el.sourceType === 'json-element' ? el.filePath
+      : el.sourceType === 'gltf-node' ? `${el.filePath} (node #${el.nodeIndex})`
+      : el.sourceType === 'live-object' ? 'Live Scene (memory)'
+      : 'pillowfort.scene.json';
+
+  const container = document.createElement('div');
+  container.style.display = 'flex';
+  container.style.flexDirection = 'column';
+  container.style.gap = '6px';
+
+  // Header Section
+  const headSec = document.createElement('div');
+  headSec.className = 'u-section';
+  headSec.innerHTML = `
+    <div class="u-section-head">
+      <span>${escapeHtml(el.type || 'Element')} Inspector</span>
+      <span class="badge ${el.is2D ? 'warn' : 'info'}">${el.is2D ? '2D→Vec3' : 'Vector3'}</span>
+    </div>
+    <div class="u-section-body">
+      <div class="row">
+        <input type="checkbox" id="ei-visible" ${draft.visible ? 'checked' : ''} title="Visible" />
+        <input type="text" id="ei-name" value="${escapeHtml(draft.name)}" style="flex:1;" />
+      </div>
+      <div class="mono-small">Saves to: <strong style="color:var(--u-accent-text);">${escapeHtml(saveTargetLabel)}</strong></div>
+    </div>`;
+  container.appendChild(headSec);
+
+  // Transform Section (Unity-style Vector3 Position / Rotation / Scale)
+  const trSec = document.createElement('div');
+  trSec.className = 'u-section';
+  const trHead = document.createElement('div');
+  trHead.className = 'u-section-head';
+  trHead.innerHTML = `<span>Transform</span><span class="mono-small">Drag X/Y/Z</span>`;
+  const trBody = document.createElement('div');
+  trBody.className = 'u-section-body';
+
+  const saveBtn = document.createElement('button');
+  saveBtn.className = 'primary';
+  saveBtn.type = 'button';
+  saveBtn.textContent = el.sourceType === 'live-object' ? 'Apply Live' : 'Save to Asset File';
+
+  const markDirty = () => {
+    const dirty = JSON.stringify(draft) !== originalSnap;
+    saveBtn.textContent = el.sourceType === 'live-object'
+      ? 'Apply Live'
+      : dirty ? 'Save Changes *' : 'Save to Asset File';
+  };
+
+  const pushLiveUpdate = () => {
+    if (el.sourceType === 'scene-manifest') {
+      sceneViewer.setMeshTransform(el.filePath, {
+        name: draft.name,
+        visible: draft.visible,
+        position: draft.position,
+        rotation: draft.rotation,
+        scale: draft.scale,
+      });
+    } else if (el.sourceType === 'live-object') {
+      const targetFrame = sceneMode === 'live' ? els.sceneLiveFrame : els.iframe;
+      targetFrame.contentWindow?.postMessage({
+        type: 'editor:setSceneObject',
+        id: el.liveId,
+        name: draft.name,
+        visible: draft.visible,
+        position: draft.position,
+        rotation: draft.rotation,
+        scale: draft.scale,
+      }, '*');
+    }
+    markDirty();
+  };
+
+  trBody.appendChild(makeVec3FieldGroup('Position', draft.position, pushLiveUpdate));
+  trBody.appendChild(makeVec3FieldGroup('Rotation', draft.rotation, pushLiveUpdate));
+  trBody.appendChild(makeVec3FieldGroup('Scale', draft.scale, pushLiveUpdate));
+  trSec.append(trHead, trBody);
+  container.appendChild(trSec);
+
+  // Wire header fields
+  const visEl = headSec.querySelector('#ei-visible');
+  const nameEl = headSec.querySelector('#ei-name');
+  visEl.addEventListener('change', () => { draft.visible = visEl.checked; pushLiveUpdate(); });
+  nameEl.addEventListener('input', () => { draft.name = nameEl.value; pushLiveUpdate(); });
+
+  // Custom editable properties section
+  const propKeys = Object.keys(draft.properties);
+  if (propKeys.length > 0) {
+    const prSec = document.createElement('div');
+    prSec.className = 'u-section';
+    prSec.innerHTML = `<div class="u-section-head"><span>Data Properties (${propKeys.length})</span></div>`;
+    const prBody = document.createElement('div');
+    prBody.className = 'u-section-body';
+
+    for (const k of propKeys) {
+      const v = draft.properties[k];
+      const prow = document.createElement('div');
+      prow.className = 'u-prop-row';
+      const pk = document.createElement('span');
+      pk.className = 'u-prop-key';
+      pk.title = k;
+      pk.textContent = k;
+
+      let ctrl;
+      if (typeof v === 'boolean') {
+        ctrl = document.createElement('input');
+        ctrl.type = 'checkbox';
+        ctrl.checked = v;
+        ctrl.addEventListener('change', () => { draft.properties[k] = ctrl.checked; markDirty(); });
+      } else if (typeof v === 'number') {
+        ctrl = document.createElement('input');
+        ctrl.type = 'number';
+        ctrl.step = 'any';
+        ctrl.value = v;
+        ctrl.addEventListener('input', () => { draft.properties[k] = parseFloat(ctrl.value) || 0; markDirty(); });
+      } else {
+        ctrl = document.createElement('input');
+        ctrl.type = 'text';
+        ctrl.value = v === null ? '' : String(v);
+        ctrl.addEventListener('input', () => { draft.properties[k] = ctrl.value; markDirty(); });
+      }
+      prow.append(pk, ctrl);
+      prBody.appendChild(prow);
+    }
+    prSec.appendChild(prBody);
+    container.appendChild(prSec);
+  }
+
+  // Action buttons
+  const actSec = document.createElement('div');
+  actSec.className = 'u-section';
+  const actBody = document.createElement('div');
+  actBody.className = 'u-section-body';
+
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.textContent = 'Reset Changes';
+  resetBtn.addEventListener('click', () => {
+    const orig = JSON.parse(originalSnap);
+    el.position = orig.position;
+    el.rotation = orig.rotation;
+    el.scale = orig.scale;
+    el.visible = orig.visible;
+    el.name = orig.name;
+    el.properties = orig.properties;
+    if (el.sourceType === 'scene-manifest') {
+      sceneViewer.setMeshTransform(el.filePath, orig);
+    }
+    renderElementInspector(el);
+  });
+
+  saveBtn.addEventListener('click', async () => {
+    if (el.sourceType === 'live-object') {
+      pushLiveUpdate();
+      addLog('editor', 'success', `Updated live object "${draft.name}" in scene.`);
+      return;
+    }
+    try {
+      saveBtn.disabled = true;
+      const body = {
+        sourceType: el.sourceType,
+        filePath: el.filePath,
+        key: el.key || el.filePath,
+        jsonPointer: el.jsonPointer,
+        meta: el.meta,
+        nodeIndex: el.nodeIndex,
+        name: draft.name,
+        visible: draft.visible,
+        position: draft.position,
+        rotation: draft.rotation,
+        scale: draft.scale,
+        properties: draft.properties,
+      };
+      const res = await fetch('/api/scene/save-element', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || 'Save failed');
+
+      // Update local in-memory state so UI matches disk
+      el.name = draft.name;
+      el.visible = draft.visible;
+      el.position = { ...draft.position };
+      el.rotation = { ...draft.rotation };
+      el.scale = { ...draft.scale };
+      el.properties = { ...draft.properties };
+
+      if (el.sourceType === 'scene-manifest') {
+        sceneManifest.objects[el.filePath] = out.entry;
+      }
+      renderHierarchy(fmTreeData?.models || []);
+      renderElementInspector(el);
+      addLog('editor', 'success', `Saved "${el.name}" → ${out.savedTo}`);
+    } catch (err) {
+      addLog('editor', 'error', err.message);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  const btnRow = document.createElement('div');
+  btnRow.className = 'btn-grid';
+  btnRow.append(saveBtn, resetBtn);
+  actBody.appendChild(btnRow);
+
+  if (el.sourceType === 'scene-manifest') {
+    const extraRow = document.createElement('div');
+    extraRow.className = 'btn-grid';
+    const focusBtn = document.createElement('button');
+    focusBtn.type = 'button';
+    focusBtn.textContent = 'Focus in Scene';
+    focusBtn.addEventListener('click', () => {
+      switchView('scene');
+      setSceneMode('assets');
+      sceneViewer.focusModelByPath(el.filePath);
+    });
+    const soloBtn = document.createElement('button');
+    soloBtn.type = 'button';
+    soloBtn.textContent = 'View Solo';
+    soloBtn.addEventListener('click', () => loadModelIntoScene(el.filePath, null, { solo: true }));
+    extraRow.append(focusBtn, soloBtn);
+    actBody.appendChild(extraRow);
+  }
+
+  actSec.appendChild(actBody);
+  container.appendChild(actSec);
+
+  els.inspectorContent.innerHTML = '';
+  els.inspectorContent.appendChild(container);
+}
+
+function renderHierarchy(models) {
+  const modelList = models || [];
+  const totalCount = sceneJsonElements.length + modelList.length + sceneLiveObjects.length;
+  els.hierCount.textContent = totalCount;
+
+  if (totalCount === 0) {
+    els.hierList.innerHTML = `<div class="fm-empty" style="padding:12px 8px; font-size:11px;">No scene elements or 3D models detected.<br/><br/>Supports <code>.glb</code>, <code>.gltf</code>, <code>.obj</code>, scene <code>.json</code>, or live <code>window.game.scene</code>.</div>`;
+    return;
+  }
+
+  els.hierList.innerHTML = '';
+
+  const addGroupLabel = (text) => {
+    const lbl = document.createElement('div');
+    lbl.className = 'hier-group-label';
+    lbl.textContent = text;
+    els.hierList.appendChild(lbl);
+  };
+
+  // 1) JSON Scene / Level Elements
+  if (sceneJsonElements.length > 0) {
+    addGroupLabel(`Scene Data (${sceneJsonElements.length})`);
+    for (const el of sceneJsonElements) {
+      const row = document.createElement('div');
+      row.className = `hier-item${selectedHierId === el.id ? ' active' : ''}${el.visible === false ? ' hier-hidden' : ''}`;
+      row.title = `${el.filePath} › ${el.jsonPointer.join('.')}`;
+      row.innerHTML = `<span class="hier-icon" style="color:#f0c265;">${el.is2D ? '□' : '◆'}</span><span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(el.name)}</span><span class="hier-sub">${el.is2D ? '2D' : '3D'}</span>`;
+      row.addEventListener('click', () => {
+        selectedHierId = el.id;
+        renderHierarchy(modelList);
+        renderElementInspector(el);
+      });
+      els.hierList.appendChild(row);
+    }
+  }
+
+  // 2) Live Scene Objects (from window.game.scene / window.scene)
+  if (sceneLiveObjects.length > 0) {
+    addGroupLabel(`Live Scene (${sceneLiveObjects.length})`);
+    for (const lo of sceneLiveObjects) {
+      const id = `live:${lo.id}`;
+      const row = document.createElement('div');
+      row.className = `hier-item${selectedHierId === id ? ' active' : ''}${lo.visible === false ? ' hier-hidden' : ''}`;
+      row.style.paddingLeft = `${8 + Math.min(4, lo.depth || 0) * 10}px`;
+      row.innerHTML = `<span class="hier-icon" style="color:#89c4f8;">●</span><span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(lo.name)}</span><span class="hier-sub">${escapeHtml(lo.type.slice(0, 6))}</span>`;
+      row.addEventListener('click', () => {
+        selectedHierId = id;
+        renderHierarchy(modelList);
+        renderElementInspector({
+          id,
+          sourceType: 'live-object',
+          liveId: lo.id,
+          name: lo.name,
+          type: lo.type,
+          is2D: false,
+          visible: lo.visible,
+          position: lo.position,
+          rotation: lo.rotation,
+          scale: lo.scale,
+          properties: {},
+        });
+      });
+      els.hierList.appendChild(row);
+    }
+  }
+
+  // 3) 3D Models + internal child nodes
+  if (modelList.length > 0) {
+    addGroupLabel(`3D Assets (${modelList.length})`);
+    for (const m of modelList) {
+      const loadedMesh = sceneViewer.meshes.find((x) => x.path === m.path);
+      const savedEntry = sceneManifest?.objects?.[m.path];
+      const displayName = loadedMesh?.name || savedEntry?.name || m.name;
+      const hid = `model:${m.path}`;
+
+      const row = document.createElement('div');
+      row.className = `hier-item${selectedHierId === hid ? ' active' : ''}${loadedMesh?.visible === false ? ' hier-hidden' : ''}`;
+      row.dataset.path = m.path;
+      row.title = m.path;
+      row.innerHTML = `<span class="hier-icon" style="color:#7de2a3;">◇</span><span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(displayName)}</span><span class="hier-sub">${m.ext.replace('.', '').toUpperCase()}</span>`;
+      row.addEventListener('click', async () => {
+        selectedHierId = hid;
+        await loadModelIntoScene(m.path, row);
+        renderHierarchy(modelList);
+      });
+      els.hierList.appendChild(row);
+
+      // Show internal GLB/glTF node hierarchy element by element
+      if (loadedMesh?.nodes && loadedMesh.nodes.length > 0) {
+        for (const nd of loadedMesh.nodes.slice(0, 40)) {
+          const nid = `node:${m.path}:${nd.index}`;
+          const nrow = document.createElement('div');
+          nrow.className = `hier-item hier-child${selectedHierId === nid ? ' active' : ''}`;
+          nrow.title = `${m.path} · node #${nd.index}`;
+          nrow.innerHTML = `<span class="hier-icon" style="color:#a9d8b9;">${nd.hasMesh ? '▫' : '·'}</span><span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(nd.name)}</span>`;
+          nrow.addEventListener('click', () => {
+            selectedHierId = nid;
+            sceneViewer.focusModelByPath(m.path);
+            renderHierarchy(modelList);
+            renderElementInspector({
+              id: nid,
+              sourceType: m.ext === '.gltf' ? 'gltf-node' : 'scene-manifest',
+              filePath: m.path,
+              key: m.path,
+              nodeIndex: nd.index,
+              name: nd.name,
+              type: m.ext === '.gltf' ? 'glTF Node' : 'GLB Node',
+              is2D: false,
+              visible: true,
+              position: nd.position,
+              rotation: nd.rotation,
+              scale: nd.scale,
+              properties: { nodeIndex: nd.index, hasMesh: nd.hasMesh },
+            });
+          });
+          els.hierList.appendChild(nrow);
+        }
+      }
+    }
+  }
+}
+
+async function loadModelIntoScene(relPath, rowEl = null, { solo = false } = {}) {
+  switchView('scene');
+  setSceneMode('assets');
+  try {
+    let meshInfo = !solo ? sceneViewer.focusModelByPath(relPath) : null;
+    if (!meshInfo) {
+      meshInfo = await sceneViewer.loadModel(relPath, { append: !solo && sceneViewer.meshes.length > 0, focus: true });
+      addLog('editor', 'info', `Scene View loaded ${meshInfo.name} (${meshInfo.tris.toLocaleString()} tris)`);
+    }
+    selectedHierId = `model:${relPath}`;
+    if (rowEl) rowEl.classList.add('active');
+    renderElementInspector({
+      id: selectedHierId,
+      sourceType: 'scene-manifest',
+      filePath: relPath,
+      key: relPath,
+      name: meshInfo.name,
+      type: '3D Model',
+      is2D: false,
+      visible: meshInfo.visible !== false,
+      position: meshInfo.transform?.position || { x: 0, y: 0, z: 0 },
+      rotation: meshInfo.transform?.rotation || { x: 0, y: 0, z: 0 },
+      scale: meshInfo.transform?.scale || { x: 1, y: 1, z: 1 },
+      properties: { triangles: meshInfo.tris, parts: meshInfo.parts.length },
+    });
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+// ============================================================
+// Code Editor
+// ============================================================
+function updateCodeGutter() {
+  const lines = els.codeTextarea.value.split('\n').length;
+  let out = '';
+  for (let i = 1; i <= lines; i++) out += i + '\n';
+  els.codeGutter.textContent = out;
+  els.codeGutter.scrollTop = els.codeTextarea.scrollTop;
+}
+
+function setCodeDirty(dirty) {
+  codeDirty = dirty;
+  els.codeDirtyDot.style.display = dirty ? 'inline' : 'none';
+  els.btnCodeSave.disabled = !openCodePath || !dirty;
+  els.btnCodeSavePlay.disabled = !openCodePath || !isPlaying && !currentProject?.entryHtml;
+  els.btnCodeRevert.disabled = !openCodePath || !dirty;
+}
+
+async function openCodeFile(relPath) {
+  try {
+    const res = await fetch(`/api/file/read?path=${encodeURIComponent(relPath)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not read file');
+
+    openCodePath = data.path;
+    openCodeOriginal = data.content;
+    els.codeTextarea.value = data.content;
+    els.codeTextarea.disabled = false;
+    els.codeEmpty.classList.add('hidden');
+    els.codeFilePath.textContent = data.path;
+    els.codeTabLabel.textContent = data.name;
+    els.btnCodeSavePlay.disabled = false;
+    setCodeDirty(false);
+    updateCodeGutter();
+    switchView('code');
+    addLog('editor', 'info', `Opened file: ${data.path} (${formatBytes(data.size)}, ${data.content.split('\n').length} lines)`);
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+async function saveCodeFile({ reloadGame = false } = {}) {
+  if (!openCodePath) return;
+  try {
+    const content = els.codeTextarea.value;
+    const res = await fetch('/api/file/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: openCodePath, content }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Save failed');
+
+    openCodeOriginal = content;
+    setCodeDirty(false);
+    addLog('editor', 'success', `Saved code file: ${openCodePath} (${formatBytes(data.size)})`);
+    if (reloadGame) {
+      switchView('game');
+      startPreview();
+    }
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+els.codeTextarea.addEventListener('input', () => {
+  updateCodeGutter();
+  setCodeDirty(els.codeTextarea.value !== openCodeOriginal);
+});
+els.codeTextarea.addEventListener('scroll', () => {
+  els.codeGutter.scrollTop = els.codeTextarea.scrollTop;
+});
+els.codeTextarea.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveCodeFile();
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const start = els.codeTextarea.selectionStart;
+    const end = els.codeTextarea.selectionEnd;
+    const val = els.codeTextarea.value;
+    els.codeTextarea.value = val.slice(0, start) + '  ' + val.slice(end);
+    els.codeTextarea.selectionStart = els.codeTextarea.selectionEnd = start + 2;
+    updateCodeGutter();
+    setCodeDirty(els.codeTextarea.value !== openCodeOriginal);
+  }
+});
+els.btnCodeSave.addEventListener('click', () => saveCodeFile());
+els.btnCodeSavePlay.addEventListener('click', () => saveCodeFile({ reloadGame: true }));
+els.btnCodeRevert.addEventListener('click', () => {
+  els.codeTextarea.value = openCodeOriginal;
+  updateCodeGutter();
+  setCodeDirty(false);
+  addLog('editor', 'info', `Reverted unsaved changes: ${openCodePath || ''}`);
+});
+
+function buildRawAssetUrl(item) {
+  const stamp = encodeURIComponent(item.mtime || item.size || Date.now());
+  return `/api/file/raw?path=${encodeURIComponent(item.path)}&v=${stamp}`;
+}
+
+function openImageModal(item) {
+  addLog('editor', 'info', `Opened image preview: ${item.path}`);
+  const rawUrl = buildRawAssetUrl(item);
+  showModal({
+    title: item.name,
+    bodyHtml: `
+      <div class="checker-bg" style="display:flex;align-items:center;justify-content:center;padding:8px;max-height:60vh;overflow:auto;border:1px solid #222;">
+        <img id="modal-img-preview" src="${rawUrl}" alt="${escapeHtml(item.name)}" style="max-width:100%;max-height:55vh;object-fit:contain;display:block;" />
+      </div>
+      <div class="mono-small" id="modal-img-dims">${escapeHtml(item.path)} · ${formatBytes(item.size || 0)}</div>`,
+    okText: 'Close',
+  });
+  const imgEl = els.modalBody.querySelector('#modal-img-preview');
+  const dimsEl = els.modalBody.querySelector('#modal-img-dims');
+  if (imgEl && dimsEl) {
+    imgEl.onload = () => {
+      dimsEl.textContent = `${item.path} · ${imgEl.naturalWidth} × ${imgEl.naturalHeight} px · ${formatBytes(item.size || 0)}`;
+    };
+  }
+}
+
+// ============================================================
+// Inspector
+// ============================================================
+function renderInspectorForItem(item, meshInfo = null) {
+  if (!item) {
+    els.inspectorContent.innerHTML = `
+      <div class="u-section">
+        <div class="u-section-head"><span>Selection</span></div>
+        <div class="u-section-body">
+          <div class="mono-small">Select a file or asset in the Project browser below to inspect it.</div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const glyph = getCategoryGlyph(item.category, item.ext);
+  let previewHtml = '';
+  let actionsHtml = '';
+
+  if (item.category === 'texture') {
+    const rawUrl = buildRawAssetUrl(item);
+    previewHtml = `
+      <div class="u-section">
+        <div class="u-section-head">
+          <span>Texture Preview</span>
+          <span class="mono-small" id="insp-img-dims"></span>
+        </div>
+        <div class="u-section-body">
+          <div class="insp-preview-box checker"><img id="insp-img-el" src="${rawUrl}" alt="${escapeHtml(item.name)}" /></div>
+        </div>
+      </div>`;
+  } else if (item.category === 'audio') {
+    const rawUrl = buildRawAssetUrl(item);
+    previewHtml = `
+      <div class="u-section">
+        <div class="u-section-head"><span>Audio Preview</span></div>
+        <div class="u-section-body">
+          <div class="insp-preview-box"><audio controls src="${rawUrl}"></audio></div>
+        </div>
+      </div>`;
+  } else if (item.category === 'model') {
+    const meshMeta = meshInfo
+      ? `<div class="kv-grid">
+           <div class="kv"><div class="kv-k">Triangles</div><div class="kv-v">${meshInfo.tris.toLocaleString()}</div></div>
+           <div class="kv"><div class="kv-k">Parts</div><div class="kv-v">${meshInfo.parts.length}</div></div>
+         </div>`
+      : '';
+    previewHtml = `
+      <div class="u-section">
+        <div class="u-section-head"><span>3D Model</span></div>
+        <div class="u-section-body">
+          ${meshMeta}
+          <div class="btn-grid">
+            <button id="insp-open-scene" class="primary" type="button">Focus in Scene</button>
+            <button id="insp-solo-scene" type="button">View Solo</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  if (item.editable) {
+    actionsHtml += `<button id="insp-edit-code" class="primary" type="button">Edit Code</button>`;
+  }
+  if (item.isDir) {
+    actionsHtml += `<button id="insp-open-dir" class="primary" type="button">Open Folder</button>`;
+  }
+
+  const fullPathAbs = currentProject ? `${currentProject.path}\\${item.path.replace(/\//g, '\\')}` : item.path;
+
+  els.inspectorContent.innerHTML = `
+    <div class="u-section">
+      <div class="u-section-head"><span>${item.isDir ? 'Folder' : 'Asset'} Inspector</span></div>
+      <div class="u-section-body">
+        <div class="insp-file-header">
+          <div class="insp-file-icon">${escapeHtml(glyph)}</div>
+          <div style="min-width:0;">
+            <div class="insp-file-name">${escapeHtml(item.name)}</div>
+            <div class="insp-file-path">${escapeHtml(item.path)}</div>
+          </div>
+        </div>
+        <div class="kv-grid">
+          <div class="kv"><div class="kv-k">Type</div><div class="kv-v">${escapeHtml(item.category)}</div></div>
+          <div class="kv"><div class="kv-k">Size</div><div class="kv-v">${item.isDir ? 'Folder' : formatBytes(item.size || 0)}</div></div>
+          <div class="kv" style="grid-column:span 2;"><div class="kv-k">Modified</div><div class="kv-v">${formatShortDate(item.mtime)}</div></div>
+        </div>
+        <div class="btn-grid">
+          ${actionsHtml}
+          <button id="insp-reveal" type="button">Reveal in OS</button>
+          <button id="insp-rename" type="button">Rename</button>
+          <button id="insp-delete" class="danger" type="button">Delete</button>
+        </div>
+      </div>
+    </div>
+    ${previewHtml}
+  `;
+
+  els.inspectorContent.querySelector('#insp-edit-code')?.addEventListener('click', () => openCodeFile(item.path));
+  els.inspectorContent.querySelector('#insp-open-dir')?.addEventListener('click', () => {
+    fmCategory = 'all';
+    fmQuery = '';
+    els.fmSearch.value = '';
+    loadFileList(item.path);
+  });
+  els.inspectorContent.querySelector('#insp-open-scene')?.addEventListener('click', () => loadModelIntoScene(item.path));
+  els.inspectorContent.querySelector('#insp-solo-scene')?.addEventListener('click', () => loadModelIntoScene(item.path, null, { solo: true }));
+  const inspImg = els.inspectorContent.querySelector('#insp-img-el');
+  if (inspImg) {
+    const dimsEl = els.inspectorContent.querySelector('#insp-img-dims');
+    inspImg.addEventListener('load', () => {
+      if (dimsEl) dimsEl.textContent = `${inspImg.naturalWidth}×${inspImg.naturalHeight}`;
+    });
+    inspImg.addEventListener('click', () => openImageModal(item));
+  }
+  els.inspectorContent.querySelector('#insp-reveal')?.addEventListener('click', () => {
+    fetch('/api/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: fullPathAbs }),
+    });
+  });
+  els.inspectorContent.querySelector('#insp-rename')?.addEventListener('click', () => promptRenameItem(item));
+  els.inspectorContent.querySelector('#insp-delete')?.addEventListener('click', () => promptDeleteItem(item));
+}
+
+// ============================================================
+// File Manager (Project Browser)
+// ============================================================
+const FM_CATEGORY_LABELS = {
+  all: 'All Files',
+  code: 'Game Logic / Code',
+  model: '3D Models',
+  texture: 'Images / Textures',
+  audio: 'Audio',
+  html: 'HTML',
+  style: 'CSS',
+  data: 'Data / JSON',
+  other: 'Other',
+};
+
+async function refreshFileManager() {
+  if (!currentProject) return;
+  await loadFileTree();
+  await loadFileList();
+}
+
+async function loadFileTree() {
+  try {
+    const res = await fetch(`/api/files/tree?showHidden=${fmShowHidden ? '1' : '0'}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load tree');
+    fmTreeData = data;
+    renderFileCategories(data.counts);
+    renderHierarchy(data.models);
+    addLog('editor', 'info', `Project indexed: ${data.counts.all || 0} file(s), ${data.models?.length || 0} 3D model(s), ${data.counts.texture || 0} image(s).`);
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+function renderFileCategories(counts) {
+  const defs = [
+    ['all', FM_CATEGORY_LABELS.all, counts.all || 0],
+    ['code', FM_CATEGORY_LABELS.code, counts.code || 0],
+    ['model', FM_CATEGORY_LABELS.model, counts.model || 0],
+    ['texture', FM_CATEGORY_LABELS.texture, counts.texture || 0],
+    ['audio', FM_CATEGORY_LABELS.audio, counts.audio || 0],
+    ['html', FM_CATEGORY_LABELS.html, counts.html || 0],
+    ['style', FM_CATEGORY_LABELS.style, counts.style || 0],
+    ['data', FM_CATEGORY_LABELS.data, counts.data || 0],
+  ];
+  if (counts.other > 0) {
+    defs.push(['other', FM_CATEGORY_LABELS.other, counts.other]);
+  }
+  els.fmCategories.innerHTML = '';
+  for (const [id, label, count] of defs) {
+    const row = document.createElement('div');
+    row.className = `fm-cat-item${fmCategory === id ? ' active' : ''}`;
+    row.innerHTML = `<span>${escapeHtml(label)}</span><span class="fm-count">${count}</span>`;
+    row.addEventListener('click', () => {
+      fmCategory = id;
+      addLog('editor', 'info', `[Category] Selected "${label}" (${count} file${count === 1 ? '' : 's'})`);
+      renderFileCategories(counts);
+      loadFileList();
+    });
+    els.fmCategories.appendChild(row);
+  }
+}
+
+function renderBreadcrumbs() {
+  const label = FM_CATEGORY_LABELS[fmCategory] || fmCategory;
+  els.fmBreadcrumbs.innerHTML = `
+    <span class="fm-crumb current" style="cursor:default;">${escapeHtml(label)}</span>
+    <span class="fm-sep">·</span>
+    <span style="color:var(--u-text-muted); font-size:10.5px;">${fmItems.length} file${fmItems.length === 1 ? '' : 's'}</span>
+  `;
+}
+
+async function loadFileList() {
+  fmDir = '';
+  const params = new URLSearchParams({
+    dir: '',
+    flat: '1',
+    category: fmCategory,
+    q: fmQuery,
+    showHidden: fmShowHidden ? '1' : '0',
+  });
+  try {
+    const res = await fetch(`/api/files?${params.toString()}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to list files');
+    fmItems = data.items || [];
+    renderBreadcrumbs();
+    renderFileItems();
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+function selectFileItem(item) {
+  fmSelectedItem = item;
+  document.querySelectorAll('.fm-tile, .fm-list-row[data-path]').forEach((el) => {
+    el.classList.toggle('selected', el.dataset.path === item.path);
+  });
+  switchTab('inspector');
+  renderInspectorForItem(item);
+}
+
+function activateFileItem(item) {
+  if (item.isDir) {
+    fmCategory = 'all';
+    fmQuery = '';
+    els.fmSearch.value = '';
+    loadFileList();
+  } else if (item.category === 'model') {
+    loadModelIntoScene(item.path);
+  } else if (item.category === 'texture') {
+    openImageModal(item);
+  } else if (item.editable) {
+    openCodeFile(item.path);
+  } else {
+    switchTab('inspector');
+    renderInspectorForItem(item);
+  }
+}
+
+function makeThumbImg(item) {
+  const img = document.createElement('img');
+  img.loading = 'eager';
+  img.decoding = 'async';
+  img.src = buildRawAssetUrl(item);
+  img.alt = item.name;
+  img.onerror = () => {
+    img.replaceWith(document.createTextNode('▣'));
+    addLog('editor', 'warn', `Failed to load image preview: ${item.path}`);
+  };
+  return img;
+}
+
+function renderFileItems() {
+  if (fmItems.length === 0) {
+    els.fmContent.innerHTML = `<div class="fm-empty">No files found in this view.</div>`;
+    return;
+  }
+
+  if (fmViewMode === 'grid') {
+    const grid = document.createElement('div');
+    grid.className = 'fm-grid';
+    for (const item of fmItems) {
+      const tile = document.createElement('div');
+      tile.className = `fm-tile${fmSelectedItem?.path === item.path ? ' selected' : ''}`;
+      tile.dataset.path = item.path;
+      tile.title = `${item.path}${item.isDir ? '' : ` (${formatBytes(item.size)})`}`;
+
+      const icon = document.createElement('div');
+      icon.className = `fm-tile-icon cat-${item.category}`;
+      if (item.category === 'texture') {
+        icon.appendChild(makeThumbImg(item));
+      } else {
+        icon.textContent = getCategoryGlyph(item.category, item.ext);
+        icon.style.fontWeight = '700';
+        icon.style.fontSize = item.category === 'folder' || item.category === 'audio' ? '20px' : '13px';
+      }
+
+      const name = document.createElement('div');
+      name.className = 'fm-tile-name';
+      name.textContent = item.name;
+
+      tile.append(icon, name);
+      tile.addEventListener('click', () => selectFileItem(item));
+      tile.addEventListener('dblclick', () => activateFileItem(item));
+      grid.appendChild(tile);
+    }
+    els.fmContent.innerHTML = '';
+    els.fmContent.appendChild(grid);
+  } else {
+    const list = document.createElement('div');
+    list.className = 'fm-list';
+    list.innerHTML = `<div class="fm-list-row fm-list-head"><span></span><span>Name</span><span>Type</span><span style="text-align:right;">Size</span><span style="text-align:right;">Modified</span></div>`;
+    for (const item of fmItems) {
+      const row = document.createElement('div');
+      row.className = `fm-list-row${fmSelectedItem?.path === item.path ? ' selected' : ''}`;
+      row.dataset.path = item.path;
+      row.title = item.path;
+
+      const iconCell = document.createElement('span');
+      if (item.category === 'texture') {
+        iconCell.className = 'fm-list-thumb';
+        iconCell.appendChild(makeThumbImg(item));
+      } else {
+        iconCell.style.textAlign = 'center';
+        iconCell.textContent = getCategoryGlyph(item.category, item.ext);
+      }
+
+      const nameCell = document.createElement('span');
+      nameCell.className = 'fm-list-name';
+      nameCell.textContent = item.path;
+      const typeCell = document.createElement('span');
+      typeCell.style.fontSize = '10.5px';
+      typeCell.style.opacity = '0.8';
+      typeCell.textContent = item.category;
+      const sizeCell = document.createElement('span');
+      sizeCell.className = 'fm-list-meta';
+      sizeCell.textContent = item.isDir ? '—' : formatBytes(item.size);
+      const dateCell = document.createElement('span');
+      dateCell.className = 'fm-list-meta';
+      dateCell.textContent = formatShortDate(item.mtime);
+
+      row.append(iconCell, nameCell, typeCell, sizeCell, dateCell);
+      row.addEventListener('click', () => selectFileItem(item));
+      row.addEventListener('dblclick', () => activateFileItem(item));
+      list.appendChild(row);
+    }
+    els.fmContent.innerHTML = '';
+    els.fmContent.appendChild(list);
+  }
+}
+
+async function promptCreate(kind) {
+  if (!currentProject) return;
+  const ok = await showModal({
+    title: 'Create New File',
+    bodyHtml: `
+      <div class="field">
+        <label>File path (e.g. <code>script.js</code> or <code>src/player.js</code>)</label>
+        <input type="text" id="modal-name-input" placeholder="script.js" />
+      </div>`,
+    okText: 'Create',
+  });
+  if (!ok) return;
+  const raw = els.modalBody.querySelector('#modal-name-input')?.value.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!raw) return;
+  const parts = raw.split('/').filter(Boolean);
+  const name = parts.pop();
+  const parentDir = parts.join('/');
+  if (!name) return;
+  try {
+    const res = await fetch('/api/file/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentDir, name, kind }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Create failed');
+    await refreshFileManager();
+    if (kind === 'file') openCodeFile(data.path);
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+async function promptRenameItem(item) {
+  const ok = await showModal({
+    title: `Rename ${item.name}`,
+    bodyHtml: `
+      <div class="field">
+        <label>New name</label>
+        <input type="text" id="modal-name-input" value="${escapeHtml(item.name)}" />
+      </div>`,
+    okText: 'Rename',
+  });
+  if (!ok) return;
+  const newName = els.modalBody.querySelector('#modal-name-input')?.value.trim();
+  if (!newName || newName === item.name) return;
+  try {
+    const res = await fetch('/api/file/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item.path, newName }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Rename failed');
+    if (openCodePath === item.path) {
+      openCodePath = data.path;
+      els.codeFilePath.textContent = data.path;
+      els.codeTabLabel.textContent = newName;
+    }
+    fmSelectedItem = null;
+    renderInspectorForItem(null);
+    await refreshFileManager();
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+async function promptDeleteItem(item) {
+  const ok = await showModal({
+    title: 'Confirm Delete',
+    bodyHtml: `<div style="font-size:12px;">Permanently delete <strong>${escapeHtml(item.name)}</strong>${item.isDir ? ' and everything inside it' : ''}?</div>`,
+    okText: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await fetch('/api/file/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item.path }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Delete failed');
+    if (openCodePath === item.path) {
+      openCodePath = null;
+      els.codeTextarea.value = '';
+      els.codeTextarea.disabled = true;
+      els.codeEmpty.classList.remove('hidden');
+      els.codeFilePath.textContent = 'No file open';
+      els.codeTabLabel.textContent = 'Code';
+      setCodeDirty(false);
+    }
+    fmSelectedItem = null;
+    renderInspectorForItem(null);
+    await refreshFileManager();
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+els.fmSearch.addEventListener('input', () => {
+  clearTimeout(fmSearchTimer);
+  fmSearchTimer = setTimeout(() => {
+    fmQuery = els.fmSearch.value.trim();
+    loadFileList();
+  }, 140);
+});
+els.fmShowHidden.addEventListener('change', () => {
+  fmShowHidden = els.fmShowHidden.checked;
+  refreshFileManager();
+});
+els.fmModeGrid.addEventListener('click', () => {
+  fmViewMode = 'grid';
+  els.fmModeGrid.classList.add('active');
+  els.fmModeList.classList.remove('active');
+  renderFileItems();
+});
+els.fmModeList.addEventListener('click', () => {
+  fmViewMode = 'list';
+  els.fmModeList.classList.add('active');
+  els.fmModeGrid.classList.remove('active');
+  renderFileItems();
+});
+els.fmNewFile.addEventListener('click', () => promptCreate('file'));
+els.fmRefresh.addEventListener('click', refreshFileManager);
+
+// ============================================================
+// Project Loading & Android Build
+// ============================================================
+async function loadProject(pathToLoad) {
+  const target = (pathToLoad ?? els.projectPath.value).trim();
+  if (!target) {
+    addLog('editor', 'warn', 'Please paste a project folder path first.');
+    return;
+  }
+  try {
+    const res = await fetch('/api/project/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectPath: target }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load project');
+
+    currentProject = data;
+    els.projectPath.value = data.path;
+    els.stageName.textContent = data.name;
+    els.stageEntry.style.display = 'inline-block';
+    els.stageEntry.className = data.entryHtml ? 'badge ok' : 'badge bad';
+    els.stageEntry.textContent = data.entryHtml || 'No index.html';
+
+    els.appName.value = data.name;
+    els.appId.value = data.defaultAppId;
+    els.optNpmBuild.checked = Boolean(data.hasBuildScript);
+    els.btnBuildPlay.disabled = !data.hasBuildScript;
+
+    document.getElementById('pj-files').textContent = data.stats.files;
+    document.getElementById('pj-size').textContent = formatBytes(data.stats.totalBytes);
+    document.getElementById('pj-models').textContent = data.stats.models;
+    document.getElementById('pj-audio').textContent = data.stats.audio;
+    document.getElementById('pj-scripts').textContent = data.stats.scripts;
+    document.getElementById('pj-entry').textContent = data.entryHtml || 'Missing';
+
+    const flags = document.getElementById('pj-flags');
+    flags.innerHTML = '';
+    [
+      ['src/', data.hasSrc],
+      ['dist/', data.hasDist],
+      ['assets/', data.hasAssets],
+      ['package.json', data.hasPackageJson],
+      ['Capacitor', data.hasCapacitorConfig],
+      ['android/', data.hasAndroidDir],
+    ].forEach(([label, ok]) => {
+      const b = document.createElement('span');
+      b.className = `badge ${ok ? 'ok' : 'info'}`;
+      b.textContent = `${ok ? '✓' : '·'} ${label}`;
+      flags.appendChild(b);
+    });
+
+    const artifactsSection = document.getElementById('artifacts-section');
+    const artifactsList = document.getElementById('artifacts-list');
+    if (data.artifacts && data.artifacts.length > 0) {
+      artifactsSection.style.display = 'block';
+      lastArtifactPath = data.artifacts[0].path;
+      els.btnOpenOutput.disabled = false;
+      els.btnAdbInstall.disabled = false;
+      artifactsList.innerHTML = data.artifacts.map((a) =>
+        `<div class="mono-small" style="margin-bottom:4px;"><strong style="color:#86df88;">${escapeHtml(a.name)}</strong> (${formatBytes(a.size)})<br/>${escapeHtml(a.path)}</div>`,
+      ).join('');
+    } else {
+      artifactsSection.style.display = 'none';
+    }
+
+    const cdnSection = document.getElementById('cdn-section');
+    const cdnList = document.getElementById('cdn-list');
+    if (data.cdnUrls && data.cdnUrls.length > 0) {
+      cdnSection.style.display = 'block';
+      cdnList.innerHTML = data.cdnUrls.map((u) => `• ${escapeHtml(u)}`).join('<br/>');
+      els.cdnWarning.style.display = 'block';
+      els.cdnWarning.textContent =
+        `Heads up: ${data.entryHtml} loads ${data.cdnUrls.length} external URL(s) from CDN. Android APK will need internet unless bundled locally.`;
+    } else {
+      cdnSection.style.display = 'none';
+      els.cdnWarning.style.display = 'none';
+    }
+
+    els.idleSub.innerHTML = data.entryHtml
+      ? `Loaded <strong>${escapeHtml(data.name)}</strong> (${data.stats.files} files). Click <strong>Play</strong> to test live.`
+      : `No <code>index.html</code> found in this folder.`;
+
+    // Reset browser & scene selection for new project
+    fmDir = '';
+    fmCategory = 'all';
+    fmQuery = '';
+    els.fmSearch.value = '';
+    fmSelectedItem = null;
+    renderInspectorForItem(null);
+    sceneViewer.clearModels();
+
+    addLog('editor', 'info', `Loaded project: ${data.path}`);
+    if (isPlaying) startPreview();
+    selectedHierId = null;
+    sceneLiveObjects = [];
+    await discoverSceneData();
+    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles()]);
+
+    // Automatically populate Scene View with all project 3D models (restoring saved manifest transforms!)
+    const models = fmTreeData?.models || [];
+    const supportedModels = models.filter((m) => m.ext === '.glb' || m.ext === '.gltf' || m.ext === '.obj');
+    if (supportedModels.length > 0) {
+      setSceneMode('assets');
+      els.sceneStatus.textContent = `Loading ${supportedModels.length} 3D model(s)…`;
+      const loadedCount = await sceneViewer.loadAllModels(supportedModels, sceneManifest);
+      renderHierarchy(models);
+      addLog('editor', 'info', `Scene View auto-loaded ${loadedCount} / ${supportedModels.length} project 3D model(s).`);
+    } else if (data.entryHtml) {
+      setSceneMode('live');
+      addLog('editor', 'info', `No 3D model files found — showing Live Scene (${data.entryHtml}).`);
+    } else {
+      setSceneMode('assets');
+    }
+  } catch (err) {
+    addLog('editor', 'error', err.message);
+  }
+}
+
+async function checkToolchain() {
+  const q = currentProject ? `?projectPath=${encodeURIComponent(currentProject.path)}` : '';
+  try {
+    const res = await fetch(`/api/toolchain${q}`);
+    const t = await res.json();
+    const rows = [
+      ['Node.js', t.node.ok, t.node.version || 'Missing', t.node.path],
+      ['npm', t.npm.ok, t.npm.version || 'Missing', t.npm.path],
+      ['JDK (Java)', t.java.ok, t.java.ok ? 'Found' : 'Missing', t.java.javaHome || t.java.path],
+      ['Android SDK', t.androidSdk.ok, t.androidSdk.ok ? `${t.androidSdk.platforms.length} platform(s)` : 'Missing', t.androidSdk.path],
+      ['ADB', t.adb.ok, t.adb.ok ? 'Found' : 'Missing', t.adb.path],
+      ['Capacitor', t.capacitor.ok, t.capacitor.ok ? 'Ready' : 'Auto-install', t.capacitor.buildDir],
+    ];
+    els.toolchainList.innerHTML = rows.map(([name, ok, status, detail]) => {
+      const cls = ok ? 'ok' : name === 'Capacitor' || name === 'ADB' ? 'warn' : 'bad';
+      return `<div class="tool-row" title="${escapeHtml(detail || '')}"><span>${name}</span><span class="badge ${cls}">${status}</span></div>`;
+    }).join('');
+
+    if (t.androidSdk.path && !els.sdkOverride.value) els.sdkOverride.placeholder = t.androidSdk.path;
+    if (t.java.javaHome && !els.javaOverride.value) els.javaOverride.placeholder = t.java.javaHome;
+    const missing = rows.filter((r) => !r[1]).map((r) => r[0]);
+    addLog('editor', missing.length ? 'warn' : 'success', missing.length ? `Toolchain checked — missing: ${missing.join(', ')}` : 'Toolchain checked — all tools ready.');
+  } catch (err) {
+    els.toolchainList.innerHTML = `<div class="mono-small" style="color:#f28b8b;">Failed: ${escapeHtml(err.message)}</div>`;
+    addLog('editor', 'error', `Toolchain check failed: ${err.message}`);
+  }
+}
+
+function startPreview({ skipBuildTip = false } = {}) {
+  if (!currentProject || !currentProject.entryHtml) {
+    addLog('editor', 'warn', 'Load a folder with index.html before pressing Play.');
+    return;
+  }
+  if (!skipBuildTip && currentProject.hasBuildScript) {
+    addLog('editor', 'info', 'Tip: If you edited TypeScript (.ts) files, click "Build & Play" so your latest changes and console logs are compiled.');
+  }
+  isPlaying = true;
+  switchView('game');
+  const entry = currentProject.entryHtml;
+  els.iframe.src = `/preview/${entry}?t=${Date.now()}`;
+  els.iframe.classList.add('running');
+  els.idleState.classList.add('hidden');
+  els.btnPlay.classList.add('playing');
+  els.btnReload.disabled = false;
+  els.btnStop.disabled = false;
+  els.handleBadge.className = 'badge info';
+  els.handleBadge.textContent = 'Running';
+  addLog('editor', 'info', `Playing /preview/${entry}`);
+}
+
+async function buildAndPlay() {
+  if (!currentProject) {
+    addLog('editor', 'warn', 'Load a project folder first.');
+    return;
+  }
+  if (!currentProject.hasBuildScript) {
+    startPreview({ skipBuildTip: true });
+    return;
+  }
+  els.btnBuildPlay.disabled = true;
+  switchBottom('console');
+  try {
+    const res = await fetch('/api/project/build', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Build failed');
+    if (data.project) {
+      currentProject = data.project;
+      els.stageEntry.textContent = currentProject.entryHtml || 'No index.html';
+      els.stageEntry.className = currentProject.entryHtml ? 'badge ok' : 'badge bad';
+    }
+    startPreview({ skipBuildTip: true });
+  } catch (err) {
+    addLog('editor', 'error', `Build & Play failed: ${err.message}`);
+  } finally {
+    els.btnBuildPlay.disabled = !currentProject?.hasBuildScript;
+  }
+}
+
+function stopPreview() {
+  isPlaying = false;
+  els.iframe.src = 'about:blank';
+  els.iframe.classList.remove('running');
+  els.idleState.classList.remove('hidden');
+  els.btnPlay.classList.remove('playing');
+  els.btnReload.disabled = true;
+  els.btnStop.disabled = true;
+  els.handleBadge.className = 'badge warn';
+  els.handleBadge.textContent = 'Stopped';
+  addLog('editor', 'info', 'Preview stopped.');
+}
+
+function sendGameCmd(action, args = []) {
+  if (!isPlaying) {
+    addLog('editor', 'warn', 'Press Play first to send game logic commands.');
+    return;
+  }
+  els.iframe.contentWindow?.postMessage({ type: 'editor:cmd', action, args }, '*');
+}
+
+function setBuildingUi(running, phase = 'idle') {
+  els.btnBuildAndroid.disabled = running;
+  els.btnBuildTop.disabled = running;
+  els.btnCancelBuild.disabled = !running;
+  els.buildSpinner.classList.toggle('active', running);
+  els.buildPhase.textContent = running ? `Building: ${phase}` : 'Idle';
+}
+
+async function triggerAndroidBuild() {
+  if (!currentProject) {
+    addLog('editor', 'warn', 'Load a project folder first.');
+    return;
+  }
+  switchTab('android');
+  switchBottom('console');
+  logFilter = 'build';
+  document.querySelectorAll('.filter-btn').forEach((b) => b.classList.toggle('active', b.dataset.filter === 'build'));
+  rerenderLogs();
+
+  try {
+    const res = await fetch('/api/build/android', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectPath: currentProject.path,
+        appName: els.appName.value.trim() || currentProject.name,
+        appId: els.appId.value.trim() || currentProject.defaultAppId,
+        mode: els.buildMode.value,
+        runNpmBuild: els.optNpmBuild.checked,
+        androidSdkPath: els.sdkOverride.value.trim() || undefined,
+        javaHomePath: els.javaOverride.value.trim() || undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not start build');
+    setBuildingUi(true, 'starting');
+  } catch (err) {
+    addLog('build', 'error', err.message);
+  }
+}
+
+// Wire top toolbar & actions
+els.btnBrowse.addEventListener('click', async () => {
+  els.btnBrowse.disabled = true;
+  try {
+    const res = await fetch('/api/browse', { method: 'POST' });
+    const data = await res.json();
+    if (data.path) {
+      els.projectPath.value = data.path;
+      await loadProject(data.path);
+    } else if (data.error) {
+      addLog('editor', 'warn', data.error);
+    }
+  } finally {
+    els.btnBrowse.disabled = false;
+  }
+});
+
+els.btnLoad.addEventListener('click', () => loadProject());
+els.projectPath.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') loadProject();
+});
+els.btnPlay.addEventListener('click', () => startPreview());
+els.btnBuildPlay.addEventListener('click', buildAndPlay);
+els.btnIdlePlay.addEventListener('click', () => startPreview());
+els.btnReload.addEventListener('click', () => startPreview());
+els.btnStop.addEventListener('click', stopPreview);
+els.btnBuildTop.addEventListener('click', triggerAndroidBuild);
+els.btnBuildAndroid.addEventListener('click', triggerAndroidBuild);
+els.btnCancelBuild.addEventListener('click', async () => {
+  await fetch('/api/build/cancel', { method: 'POST' });
+});
+els.btnOpenOutput.addEventListener('click', async () => {
+  if (!lastArtifactPath) return;
+  await fetch('/api/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: lastArtifactPath }),
+  });
+});
+els.btnOpenProject.addEventListener('click', async () => {
+  if (!currentProject) return;
+  await fetch('/api/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: currentProject.path }),
+  });
+});
+els.btnOpenTab.addEventListener('click', () => {
+  if (!currentProject?.entryHtml) return;
+  window.open(`/preview/${currentProject.entryHtml}`, '_blank');
+});
+els.btnAdbInstall.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/adb/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apkPath: lastArtifactPath, appId: els.appId.value.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'ADB install failed');
+  } catch (err) {
+    addLog('build', 'error', err.message);
+  }
+});
+els.btnRecheckTools.addEventListener('click', checkToolchain);
+els.btnClearLogs.addEventListener('click', () => {
+  logs.length = 0;
+  els.consoleBody.innerHTML = '';
+  updateConsoleCounts();
+});
+let logicFunctionsCache = [];
+
+async function loadLogicCodeFiles() {
+  if (!currentProject) return;
+  try {
+    const res = await fetch('/api/files?flat=1&category=code');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load code files');
+    const prev = els.logicFileSelect.value;
+    els.logicFileSelect.innerHTML = '<option value="">— Select code file —</option>';
+    for (const item of data.items || []) {
+      const opt = document.createElement('option');
+      opt.value = item.path;
+      opt.textContent = item.path;
+      els.logicFileSelect.appendChild(opt);
+    }
+    if (prev && Array.from(els.logicFileSelect.options).some((o) => o.value === prev)) {
+      els.logicFileSelect.value = prev;
+    } else if (data.items?.length > 0) {
+      els.logicFileSelect.value = data.items[0].path;
+    }
+    addLog('editor', 'info', `Logic files refreshed: ${data.items?.length || 0} code file(s) available.`);
+    await loadFunctionsForSelectedFile();
+  } catch (err) {
+    addLog('editor', 'warn', `Logic file list: ${err.message}`);
+  }
+}
+
+async function loadFunctionsForSelectedFile() {
+  const relPath = els.logicFileSelect.value;
+  els.logicEditFile.disabled = !relPath;
+  logicFunctionsCache = [];
+  els.logicFnSelect.innerHTML = '<option value="">— Select function —</option>';
+  els.logicFnSelect.disabled = true;
+  els.logicFnArgs.disabled = true;
+  els.btnRunFn.disabled = true;
+  els.logicFnParams.textContent = '(optional)';
+
+  if (!relPath) return;
+  try {
+    const res = await fetch(`/api/code/functions?path=${encodeURIComponent(relPath)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to parse functions');
+    logicFunctionsCache = data.functions || [];
+    if (logicFunctionsCache.length === 0) {
+      els.logicFnSelect.innerHTML = '<option value="">(No functions detected)</option>';
+      return;
+    }
+    for (const fn of logicFunctionsCache) {
+      const opt = document.createElement('option');
+      opt.value = fn.name;
+      opt.textContent = `${fn.name}(${fn.params.join(', ')})  · L${fn.line}`;
+      els.logicFnSelect.appendChild(opt);
+    }
+    els.logicFnSelect.disabled = false;
+    els.logicFnSelect.value = logicFunctionsCache[0].name;
+    addLog('editor', 'info', `Scanned ${relPath}: found ${logicFunctionsCache.length} function(s).`);
+    updateSelectedFnUi();
+  } catch (err) {
+    addLog('editor', 'warn', `Function scan failed: ${err.message}`);
+  }
+}
+
+function updateSelectedFnUi() {
+  const name = els.logicFnSelect.value;
+  const fn = logicFunctionsCache.find((f) => f.name === name);
+  if (!fn) {
+    els.logicFnArgs.disabled = true;
+    els.btnRunFn.disabled = true;
+    els.logicFnParams.textContent = '(optional)';
+    return;
+  }
+  els.logicFnArgs.disabled = false;
+  els.btnRunFn.disabled = false;
+  els.logicFnParams.textContent = fn.params.length ? `(${fn.params.join(', ')})` : '(no params)';
+  els.logicFnArgs.placeholder = fn.params.length ? fn.params.join(', ') : 'No arguments needed';
+}
+
+function parseFnArgsInput(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  if (text.startsWith('[')) {
+    const parsed = JSON.parse(text);
+    if (!Array.isArray(parsed)) throw new Error('JSON arguments must be an array');
+    return parsed;
+  }
+  // Parse comma-separated JS/JSON literals safely
+  return JSON.parse(`[${text}]`);
+}
+
+function getActiveRuntimeFrame() {
+  if (isPlaying && els.iframe.classList.contains('running')) return els.iframe;
+  if (sceneMode === 'live' && els.sceneLiveFrame.classList.contains('active')) return els.sceneLiveFrame;
+  return null;
+}
+
+function formatRuntimeValue(val) {
+  if (val === null || val === undefined) return '—';
+  if (typeof val === 'number') return Number.isInteger(val) ? String(val) : val.toFixed(2);
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  return String(val);
+}
+
+function renderDynamicKvGrid(gridEl, obj) {
+  gridEl.innerHTML = '';
+  const entries = Object.entries(obj || {}).filter(([, v]) => v !== null && typeof v !== 'object');
+  if (entries.length === 0) return false;
+  for (const [k, v] of entries.slice(0, 20)) {
+    const card = document.createElement('div');
+    card.className = 'kv';
+    card.title = `${k}: ${v}`;
+    const kk = document.createElement('div');
+    kk.className = 'kv-k';
+    kk.textContent = k;
+    const kv = document.createElement('div');
+    kv.className = 'kv-v';
+    kv.textContent = formatRuntimeValue(v);
+    card.append(kk, kv);
+    gridEl.appendChild(card);
+  }
+  return true;
+}
+
+els.logicRefresh.addEventListener('click', loadLogicCodeFiles);
+els.logicFileSelect.addEventListener('change', loadFunctionsForSelectedFile);
+els.logicFnSelect.addEventListener('change', updateSelectedFnUi);
+els.logicEditFile.addEventListener('click', () => {
+  if (els.logicFileSelect.value) openCodeFile(els.logicFileSelect.value);
+});
+els.btnRunFn.addEventListener('click', () => {
+  const frame = getActiveRuntimeFrame();
+  if (!frame) {
+    els.logicFnOutput.textContent = 'Press Play or open Live Scene first to run a function.';
+    els.logicFnOutput.style.color = '#f0c265';
+    return;
+  }
+  const fnName = els.logicFnSelect.value;
+  if (!fnName) return;
+  let args = [];
+  try {
+    args = parseFnArgsInput(els.logicFnArgs.value);
+  } catch (err) {
+    els.logicFnOutput.textContent = `Invalid arguments: ${err.message}`;
+    els.logicFnOutput.style.color = '#f28b8b';
+    return;
+  }
+  els.logicFnOutput.textContent = `Running ${fnName}…`;
+  els.logicFnOutput.style.color = 'var(--u-text-muted)';
+  frame.contentWindow?.postMessage({
+    type: 'editor:runFn',
+    name: fnName,
+    args,
+    filePath: els.logicFileSelect.value,
+  }, '*');
+});
+
+els.btnEval.addEventListener('click', () => {
+  const code = els.evalInput.value.trim();
+  const frame = getActiveRuntimeFrame();
+  if (!frame) {
+    els.evalOutput.textContent = 'Press Play or open Live Scene first.';
+    els.evalOutput.style.color = '#f0c265';
+    return;
+  }
+  if (code) frame.contentWindow?.postMessage({ type: 'editor:cmd', action: 'eval', args: [code], code }, '*');
+});
+els.evalInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') els.btnEval.click();
+});
+
+// Listen to messages from game preview iframe
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'editor:console') {
+    addLog('game', d.level || 'log', d.message);
+  } else if (d.type === 'editor:sceneData') {
+    sceneLiveObjects = Array.isArray(d.objects) ? d.objects : [];
+    renderHierarchy(fmTreeData?.models || []);
+  } else if (d.type === 'editor:evalResult') {
+    els.evalOutput.textContent = d.result;
+    els.evalOutput.style.color = d.ok ? '#86df88' : '#f28b8b';
+  } else if (d.type === 'editor:fnResult') {
+    els.logicFnOutput.textContent = d.ok ? `${d.where || d.name} → ${d.result}` : `Error: ${d.result}`;
+    els.logicFnOutput.style.color = d.ok ? '#86df88' : '#f28b8b';
+    addLog('game', d.ok ? 'info' : 'error', `Run ${d.name}: ${d.result}`);
+  } else if (d.type === 'editor:state') {
+    els.rtFps.textContent = d.fps != null ? `${d.fps}` : '—';
+    els.rtUptime.textContent = d.uptime != null ? `${d.uptime}s` : '—';
+
+    if (d.hasGameHandle) {
+      els.handleBadge.className = 'badge ok';
+      els.handleBadge.textContent = d.source || 'Connected';
+    } else if (isPlaying || (sceneMode === 'live' && els.sceneLiveFrame.classList.contains('active'))) {
+      els.handleBadge.className = 'badge info';
+      els.handleBadge.textContent = 'Running';
+    }
+
+    const hasPlayer = d.player && renderDynamicKvGrid(els.playerStatusGrid, d.player);
+    if (!hasPlayer) {
+      els.playerStatusGrid.innerHTML = `<div class="mono-small" style="grid-column:span 2;">No <code>player</code> object exposed yet. Expose <code>window.player</code> or <code>window.game.state.player</code> to inspect live stats.</div>`;
+    }
+
+    const stateObj = d.state || null;
+    if (stateObj && renderDynamicKvGrid(els.gameStateGrid, stateObj)) {
+      els.gameStateSection.style.display = 'block';
+    } else {
+      els.gameStateSection.style.display = 'none';
+    }
+  }
+});
+
+// Poll live scene objects when Live Scene or Game iframe is active
+setInterval(() => {
+  if (sceneMode === 'live' && activeView === 'scene' && els.sceneLiveFrame.classList.contains('active')) {
+    els.sceneLiveFrame.contentWindow?.postMessage({ type: 'editor:getScene' }, '*');
+  } else if (isPlaying && activeView === 'game') {
+    els.iframe.contentWindow?.postMessage({ type: 'editor:getScene' }, '*');
+  }
+}, 1500);
+
+// SSE build stream
+const evt = new EventSource('/api/build/events');
+evt.addEventListener('log', (e) => {
+  const entry = JSON.parse(e.data);
+  addLog(entry.source || 'build', entry.level || 'info', entry.message, entry.time);
+});
+evt.addEventListener('buildStatus', (e) => {
+  const st = JSON.parse(e.data);
+  setBuildingUi(Boolean(st.running), st.phase || 'working');
+});
+evt.addEventListener('buildDone', async (e) => {
+  const d = JSON.parse(e.data);
+  if (d.ok && d.artifactPath) {
+    lastArtifactPath = d.artifactPath;
+    els.btnOpenOutput.disabled = false;
+    els.btnAdbInstall.disabled = d.mode === 'sync';
+    if (currentProject) await loadProject(currentProject.path);
+  }
+});
+
+// Boot
+(async function init() {
+  try {
+    const res = await fetch('/api/info');
+    const info = await res.json();
+    if (info.defaultProjectPath) {
+      els.projectPath.value = info.defaultProjectPath;
+      await loadProject(info.defaultProjectPath);
+    }
+    setBuildingUi(Boolean(info.isBuilding));
+  } catch (err) {
+    addLog('editor', 'error', `Failed to connect to local server: ${err.message}`);
+  }
+})();

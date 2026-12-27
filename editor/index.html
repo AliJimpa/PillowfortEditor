@@ -3,711 +3,308 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Local Game Editor — Play & Android Build</title>
-  <style>
-    :root {
-      --bg: #0f131a;
-      --panel: #161b25;
-      --panel-2: #1c2330;
-      --border: #2a3345;
-      --text: #e8eef7;
-      --muted: #8f9eb5;
-      --accent: #3b82f6;
-      --green: #22c55e;
-      --green-dark: #16a34a;
-      --red: #ef4444;
-      --amber: #f59e0b;
-      --purple: #8b5cf6;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-    }
-
-    * { box-sizing: border-box; }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      height: 100%;
-      overflow: hidden;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 13px;
-    }
-
-    .app {
-      display: grid;
-      grid-template-rows: 56px 1fr 220px;
-      grid-template-columns: 1fr 330px;
-      grid-template-areas:
-        "topbar topbar"
-        "stage sidebar"
-        "console console";
-      height: 100vh;
-      width: 100vw;
-    }
-
-    /* Top bar */
-    .topbar {
-      grid-area: topbar;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 0 14px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-weight: 700;
-      letter-spacing: 0.4px;
-      white-space: nowrap;
-      padding-right: 8px;
-      border-right: 1px solid var(--border);
-    }
-    .brand-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--green);
-      box-shadow: 0 0 10px rgba(34, 197, 94, 0.7);
-    }
-
-    .path-group {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    input[type="text"], select, textarea {
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 7px 10px;
-      font-family: var(--sans);
-      font-size: 12.5px;
-      outline: none;
-    }
-    input[type="text"]:focus, select:focus, textarea:focus {
-      border-color: var(--accent);
-    }
-    .path-input {
-      flex: 1;
-      min-width: 140px;
-      font-family: var(--mono);
-      font-size: 12px;
-    }
-
-    button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      color: var(--text);
-      border-radius: 7px;
-      padding: 7px 12px;
-      font-family: var(--sans);
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 0.12s, border-color 0.12s, opacity 0.12s;
-    }
-    button:hover:not(:disabled) {
-      background: #252e40;
-      border-color: #3d4a63;
-    }
-    button:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .btn-play {
-      background: var(--green-dark);
-      border-color: var(--green);
-      color: #fff;
-    }
-    .btn-play:hover:not(:disabled) {
-      background: var(--green);
-      border-color: #4ade80;
-    }
-
-    .btn-stop {
-      background: #7f1d1d;
-      border-color: var(--red);
-      color: #fff;
-    }
-    .btn-stop:hover:not(:disabled) {
-      background: #991b1b;
-    }
-
-    .btn-android {
-      background: #2563eb;
-      border-color: #60a5fa;
-      color: #fff;
-    }
-    .btn-android:hover:not(:disabled) {
-      background: #3b82f6;
-    }
-
-    .btn-sm {
-      padding: 5px 9px;
-      font-size: 11.5px;
-    }
-
-    .divider {
-      width: 1px;
-      height: 26px;
-      background: var(--border);
-    }
-
-    /* Stage */
-    .stage {
-      grid-area: stage;
-      display: flex;
-      flex-direction: column;
-      background: #0a0d12;
-      min-width: 0;
-      min-height: 0;
-      border-right: 1px solid var(--border);
-    }
-
-    .stage-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 6px 12px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .stage-bar-group {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .aspect-btn.active {
-      background: var(--accent);
-      border-color: #60a5fa;
-      color: #fff;
-    }
-
-    .stage-viewport {
-      flex: 1;
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 12px;
-      overflow: hidden;
-      background:
-        radial-gradient(circle at 50% 45%, #161f2e 0%, #0a0d12 75%);
-    }
-
-    .frame-shell {
-      position: relative;
-      background: #000;
-      border: 1px solid #2b3548;
-      border-radius: 10px;
-      overflow: hidden;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
-      height: 100%;
-      width: auto;
-      aspect-ratio: 9 / 16;
-      max-width: 100%;
-      max-height: 100%;
-    }
-    .frame-shell.landscape {
-      width: 100%;
-      height: auto;
-      aspect-ratio: 16 / 9;
-    }
-    .frame-shell.fill {
-      width: 100%;
-      height: 100%;
-      aspect-ratio: auto;
-      border-radius: 6px;
-    }
-
-    #preview-frame {
-      width: 100%;
-      height: 100%;
-      border: none;
-      display: none;
-      background: #000;
-    }
-    #preview-frame.running {
-      display: block;
-    }
-
-    .idle-state {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 12px;
-      padding: 24px;
-      text-align: center;
-      color: var(--muted);
-    }
-    .idle-state.hidden { display: none; }
-    .idle-title {
-      font-size: 16px;
-      font-weight: 700;
-      color: var(--text);
-    }
-    .idle-sub {
-      font-size: 12px;
-      max-width: 260px;
-      line-height: 1.45;
-    }
-
-    /* Sidebar */
-    .sidebar {
-      grid-area: sidebar;
-      display: flex;
-      flex-direction: column;
-      background: var(--panel);
-      min-height: 0;
-    }
-
-    .tabs {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .tab-btn {
-      border: none;
-      border-radius: 0;
-      background: transparent;
-      color: var(--muted);
-      padding: 10px 6px;
-      font-size: 12px;
-      border-bottom: 2px solid transparent;
-    }
-    .tab-btn.active {
-      color: var(--text);
-      background: var(--panel-2);
-      border-bottom-color: var(--accent);
-    }
-
-    .tab-pane {
-      display: none;
-      flex: 1;
-      overflow-y: auto;
-      padding: 12px;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .tab-pane.active {
-      display: flex;
-    }
-
-    .section {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .section-title {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.7px;
-      color: var(--muted);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .kv-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-    }
-
-    .kv {
-      background: var(--bg);
-      border: 1px solid #222a38;
-      border-radius: 6px;
-      padding: 5px 7px;
-    }
-    .kv-k {
-      font-size: 10px;
-      color: var(--muted);
-      text-transform: uppercase;
-    }
-    .kv-v {
-      font-size: 12px;
-      font-family: var(--mono);
-      color: var(--text);
-      margin-top: 2px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .btn-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-    }
-
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .field label {
-      font-size: 11px;
-      color: var(--muted);
-    }
-
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--text);
-      cursor: pointer;
-    }
-
-    .tool-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 12px;
-      padding: 3px 0;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-    }
-    .tool-row:last-child { border-bottom: none; }
-
-    .badge {
-      padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 10.5px;
-      font-weight: 700;
-      white-space: nowrap;
-    }
-    .badge.ok { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
-    .badge.warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
-    .badge.bad { background: rgba(239, 68, 68, 0.16); color: #f87171; }
-    .badge.info { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
-
-    .notice {
-      padding: 8px 9px;
-      border-radius: 7px;
-      font-size: 11.5px;
-      line-height: 1.4;
-      border: 1px solid rgba(245, 158, 11, 0.35);
-      background: rgba(245, 158, 11, 0.08);
-      color: #fde68a;
-      word-break: break-word;
-    }
-    .notice.ok {
-      border-color: rgba(34, 197, 94, 0.35);
-      background: rgba(34, 197, 94, 0.08);
-      color: #bbf7d0;
-    }
-
-    .row {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-    }
-    .row > input, .row > select { flex: 1; min-width: 0; }
-
-    /* Console drawer */
-    .console {
-      grid-area: console;
-      display: flex;
-      flex-direction: column;
-      background: #0d1118;
-      border-top: 1px solid var(--border);
-      min-height: 0;
-    }
-
-    .console-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 5px 12px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .console-filters {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-
-    .filter-btn.active {
-      background: var(--accent);
-      border-color: #60a5fa;
-      color: #fff;
-    }
-
-    .console-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 6px 12px;
-      font-family: var(--mono);
-      font-size: 11.8px;
-      line-height: 1.45;
-    }
-
-    .log-line {
-      display: flex;
-      gap: 8px;
-      padding: 1px 0;
-      word-break: break-word;
-      white-space: pre-wrap;
-    }
-    .log-time { color: #5f6f87; flex-shrink: 0; }
-    .log-src {
-      flex-shrink: 0;
-      font-size: 10px;
-      padding: 1px 5px;
-      border-radius: 4px;
-      text-transform: uppercase;
-      align-self: flex-start;
-      margin-top: 1px;
-    }
-    .log-src.game { background: rgba(139, 92, 246, 0.22); color: #c4b5fd; }
-    .log-src.build { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
-    .log-src.editor { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
-
-    .log-msg.info { color: #dce5f2; }
-    .log-msg.log { color: #dce5f2; }
-    .log-msg.warn { color: #fbbf24; }
-    .log-msg.error { color: #f87171; }
-    .log-msg.success { color: #4ade80; font-weight: 700; }
-
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11.5px;
-      color: var(--muted);
-    }
-
-    .spinner {
-      width: 11px;
-      height: 11px;
-      border: 2px solid rgba(255, 255, 255, 0.25);
-      border-top-color: #60a5fa;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-      display: none;
-    }
-    .spinner.active { display: inline-block; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    .mono-small {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--muted);
-      word-break: break-all;
-    }
-  </style>
+  <title>Pillowfort Editor</title>
+  <link rel="stylesheet" href="/editor/editor.css" />
 </head>
 <body>
-  <div class="app">
-    <!-- TOP BAR -->
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-dot" id="server-dot"></span>
-        <span>LOCAL EDITOR</span>
-      </div>
-
-      <div class="path-group">
-        <input type="text" id="project-path" class="path-input" placeholder="Paste project folder path, e.g. D:\Projects\Gridlock Getaway" />
+  <div class="editor-shell" id="editor-shell">
+    <!-- TOP TOOLBAR -->
+    <header class="toolbar">
+      <div class="tb-group tb-project">
+        <div class="brand">
+          <span class="brand-mark">P</span>
+          <span>Pillowfort Editor</span>
+          <span class="brand-dot" id="server-dot" title="Local server connected"></span>
+        </div>
+        <input type="text" id="project-path" class="path-input" placeholder="Project folder path…" />
         <button id="btn-browse" type="button" title="Browse folder">Browse…</button>
         <button id="btn-load" type="button">Load</button>
       </div>
 
-      <div class="divider"></div>
-
-      <button id="btn-play" class="btn-play" type="button">▶ Play</button>
-      <button id="btn-reload" type="button" disabled title="Reload game preview">↻</button>
-      <button id="btn-stop" class="btn-stop" type="button" disabled>■ Stop</button>
-
-      <div class="divider"></div>
-
-      <button id="btn-build-top" class="btn-android" type="button">🤖 Build Android</button>
-    </header>
-
-    <!-- CENTER STAGE -->
-    <main class="stage">
-      <div class="stage-bar">
-        <div class="stage-bar-group">
-          <strong id="stage-project-name" style="color: var(--text);">No project loaded</strong>
-          <span id="stage-entry-badge" class="badge info" style="display:none;"></span>
-        </div>
-        <div class="stage-bar-group">
-          <button class="btn-sm aspect-btn active" data-aspect="portrait" type="button">9:16</button>
-          <button class="btn-sm aspect-btn" data-aspect="landscape" type="button">16:9</button>
-          <button class="btn-sm aspect-btn" data-aspect="fill" type="button">Fill</button>
-          <button class="btn-sm" id="btn-open-tab" type="button" title="Open game preview in a separate tab">↗ Tab</button>
-          <button class="btn-sm" id="btn-open-project" type="button" title="Open project folder in Explorer">📁 Folder</button>
+      <div class="tb-group">
+        <div class="transport-bar">
+          <button id="btn-play" type="button" title="Play game preview">▶ Play</button>
+          <button id="btn-build-play" type="button" title="Run npm run build then Play (for TypeScript / Vite projects)" disabled>🔨 Build & Play</button>
+          <button id="btn-reload" type="button" disabled title="Reload game preview">↻</button>
+          <button id="btn-stop" type="button" disabled title="Stop game preview">■ Stop</button>
         </div>
       </div>
 
-      <div class="stage-viewport">
-        <div class="frame-shell" id="frame-shell">
-          <iframe id="preview-frame" allow="autoplay; fullscreen; gamepad"></iframe>
-          <div class="idle-state" id="idle-state">
-            <div class="idle-title">Ready to Test</div>
-            <div class="idle-sub" id="idle-sub">
-              Load your web game folder above, then click <strong>Play</strong> to test game logic live or <strong>Build Android</strong> to package an APK.
-            </div>
-            <button id="btn-idle-play" class="btn-play" type="button">▶ Play Game</button>
-          </div>
+      <div class="tb-group">
+        <button id="btn-open-project" type="button" title="Open project folder in Explorer">Folder</button>
+        <button id="btn-build-top" class="primary" type="button">Build Android</button>
+      </div>
+    </header>
+
+    <!-- CENTER WORKSPACE: SCENE / GAME / CODE -->
+    <main class="workspace">
+      <div class="panel-tabs">
+        <div class="panel-tabs-left">
+          <button class="panel-tab active" data-view="scene" type="button">Scene</button>
+          <button class="panel-tab" data-view="game" type="button">Game</button>
+          <button class="panel-tab" data-view="code" type="button">
+            <span id="code-tab-label">Code</span>
+            <span class="tab-dirty" id="code-dirty-dot" style="display:none;">●</span>
+          </button>
         </div>
+        <div class="panel-tabs-right">
+          <span id="stage-project-name" style="color: var(--u-text-bright); font-size: 11px; font-weight: 600;">No project</span>
+          <span id="stage-entry-badge" class="badge info" style="display:none;"></span>
+        </div>
+      </div>
+
+      <div class="workspace-body">
+        <!-- SCENE VIEW -->
+        <section class="view-pane active" id="view-scene">
+          <div class="sub-toolbar">
+            <div class="sub-group">
+              <button class="btn-flat active" id="btn-scene-mode-assets" type="button" title="Show all 3D models from project">Assets 3D</button>
+              <button class="btn-flat" id="btn-scene-mode-live" type="button" title="Show live project scene (index.html)">Live Scene</button>
+              <div class="tb-divider" style="height:14px;"></div>
+              <select id="scene-shading" title="Shading mode">
+                <option value="shaded">Shaded</option>
+                <option value="wire">Wireframe</option>
+                <option value="both">Shaded Wireframe</option>
+              </select>
+              <button class="btn-flat active" id="btn-scene-grid" type="button" title="Toggle grid">Grid</button>
+              <button class="btn-flat active" id="btn-scene-axes" type="button" title="Toggle world axes">Axes</button>
+              <div class="tb-divider" style="height:14px;"></div>
+              <button class="btn-flat" id="btn-scene-frame" type="button" title="Frame selected / all (F)">Frame</button>
+              <button class="btn-flat" id="btn-scene-reset" type="button" title="Reset camera">Reset Cam</button>
+            </div>
+            <div class="sub-group">
+              <label class="scene-speed-wrap" title="Camera fly speed (hold Shift to sprint)">
+                <span>Speed</span>
+                <input type="range" id="scene-speed" min="1" max="24" step="0.5" value="6" />
+                <span id="scene-speed-val">6.0</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="scene-layout">
+            <aside class="scene-hierarchy">
+              <div class="hierarchy-header">
+                <span>Hierarchy</span>
+                <span id="hier-count" class="badge info">0</span>
+              </div>
+              <div class="hierarchy-list" id="hierarchy-list">
+                <div class="fm-empty" style="padding:12px 8px; font-size:11px;">No 3D models in project.</div>
+              </div>
+              <div class="hierarchy-footer">
+                <button id="btn-load-all-models" type="button" title="Load all .glb / .obj models onto the grid">Load All</button>
+                <button id="btn-clear-scene" type="button" title="Clear scene models">Clear</button>
+              </div>
+            </aside>
+
+            <div class="scene-canvas-wrap">
+              <canvas id="scene-canvas" tabindex="0"></canvas>
+              <iframe id="scene-live-frame" allow="autoplay; fullscreen; gamepad"></iframe>
+              <div class="scene-empty-toast" id="scene-status">Load a project to display its 3D assets & scene</div>
+              <div class="scene-gizmo-wrap">
+                <canvas id="scene-gizmo" width="86" height="86" title="Click axis to snap view / center to reset"></canvas>
+              </div>
+              <pre class="scene-hud" id="scene-hud"></pre>
+              <div class="scene-controls-hint">
+                LMB Orbit · RMB + WASD/QE Fly (Shift Fast) · MMB Pan · Wheel Zoom · F Frame
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- GAME VIEW -->
+        <section class="view-pane" id="view-game">
+          <div class="sub-toolbar">
+            <div class="sub-group">
+              <button class="btn-flat active aspect-btn" data-aspect="portrait" type="button">9:16</button>
+              <button class="btn-flat aspect-btn" data-aspect="landscape" type="button">16:9</button>
+              <button class="btn-flat aspect-btn" data-aspect="fill" type="button">Free Aspect</button>
+            </div>
+            <div class="sub-group">
+              <button class="btn-flat" id="btn-open-tab" type="button" title="Open game preview in a browser tab">Open Tab ↗</button>
+            </div>
+          </div>
+
+          <div class="stage-viewport">
+            <div class="frame-shell" id="frame-shell">
+              <iframe id="preview-frame" allow="autoplay; fullscreen; gamepad"></iframe>
+              <div class="idle-state" id="idle-state">
+                <div class="idle-title">Game View Stopped</div>
+                <div class="idle-sub" id="idle-sub">
+                  Load a project folder above and click <strong>Play</strong> to run it here.
+                </div>
+                <button id="btn-idle-play" class="primary" type="button">▶ Play Game</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- CODE EDITOR VIEW -->
+        <section class="view-pane" id="view-code">
+          <div class="sub-toolbar">
+            <div class="sub-group" style="min-width:0; overflow:hidden;">
+              <span id="code-file-path" style="color:var(--u-text-bright); font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file open</span>
+            </div>
+            <div class="sub-group">
+              <button id="btn-code-save" class="primary" type="button" disabled>Save (Ctrl+S)</button>
+              <button id="btn-code-save-play" type="button" disabled>Save & Reload Game</button>
+              <button id="btn-code-revert" type="button" disabled>Revert</button>
+            </div>
+          </div>
+
+          <div class="code-editor-wrap">
+            <div class="code-gutter" id="code-gutter">1</div>
+            <textarea id="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" disabled></textarea>
+            <div class="code-empty" id="code-empty">
+              <div>Double-click any script, HTML, CSS, or JSON file in the <strong>Project</strong> browser below to edit it here.</div>
+            </div>
+          </div>
+        </section>
       </div>
     </main>
 
-    <!-- RIGHT SIDEBAR -->
-    <aside class="sidebar">
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="logic" type="button">Logic</button>
-        <button class="tab-btn" data-tab="android" type="button">Android</button>
-        <button class="tab-btn" data-tab="project" type="button">Project</button>
+    <!-- VERTICAL SPLITTER -->
+    <div class="splitter-v" id="splitter-v" title="Drag to resize Inspector"></div>
+
+    <!-- RIGHT DOCK: INSPECTOR / LOGIC / ANDROID / INFO -->
+    <aside class="inspector-dock">
+      <div class="panel-tabs">
+        <div class="panel-tabs-left">
+          <button class="panel-tab active" data-tab="inspector" type="button">Inspector</button>
+          <button class="panel-tab" data-tab="logic" type="button">Logic</button>
+          <button class="panel-tab" data-tab="android" type="button">Android</button>
+          <button class="panel-tab" data-tab="project" type="button">Info</button>
+        </div>
       </div>
 
-      <!-- TAB: LOGIC TESTER -->
-      <div class="tab-pane active" id="tab-logic">
-        <div class="section">
-          <div class="section-title">
-            <span>Live Game State</span>
+      <!-- TAB: INSPECTOR -->
+      <div class="tab-pane active" id="tab-inspector">
+        <div id="inspector-content">
+          <div class="u-section">
+            <div class="u-section-head"><span>Selection</span></div>
+            <div class="u-section-body">
+              <div class="mono-small">Select any file or asset in the Project browser below to inspect details, preview images/audio, open 3D models in Scene View, or edit code.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: LOGIC TESTER (UNIVERSAL) -->
+      <div class="tab-pane" id="tab-logic">
+        <div class="u-section">
+          <div class="u-section-head">
+            <span>Player Status (Runtime)</span>
             <span class="badge warn" id="handle-badge">Stopped</span>
           </div>
-          <div class="kv-grid" id="state-grid">
-            <div class="kv"><div class="kv-k">Screen</div><div class="kv-v" id="st-screen">—</div></div>
-            <div class="kv"><div class="kv-k">Score</div><div class="kv-v" id="st-score">—</div></div>
-            <div class="kv"><div class="kv-k">Best</div><div class="kv-v" id="st-best">—</div></div>
-            <div class="kv"><div class="kv-k">Phase</div><div class="kv-v" id="st-phase">—</div></div>
-            <div class="kv"><div class="kv-k">Car</div><div class="kv-v" id="st-car">—</div></div>
-            <div class="kv"><div class="kv-k">Police / Heavy</div><div class="kv-v" id="st-police">—</div></div>
-            <div class="kv"><div class="kv-k">Wrecked</div><div class="kv-v" id="st-wrecked">—</div></div>
-            <div class="kv"><div class="kv-k">Speed</div><div class="kv-v" id="st-speed">—</div></div>
-            <div class="kv"><div class="kv-k">Drift / Ice</div><div class="kv-v" id="st-surface">—</div></div>
-            <div class="kv"><div class="kv-k">Power-Up</div><div class="kv-v" id="st-power">—</div></div>
+          <div class="u-section-body">
+            <div class="kv-grid" id="runtime-metrics-grid">
+              <div class="kv"><div class="kv-k">FPS</div><div class="kv-v" id="rt-fps">—</div></div>
+              <div class="kv"><div class="kv-k">Uptime</div><div class="kv-v" id="rt-uptime">—</div></div>
+            </div>
+            <div class="kv-grid" id="player-status-grid">
+              <div class="mono-small" style="grid-column:span 2;">Press <strong>Play</strong> or open <strong>Live Scene</strong> to monitor runtime player status.</div>
+            </div>
           </div>
         </div>
 
-        <div class="section">
-          <div class="section-title">Quick Logic Actions</div>
-          <div class="btn-grid">
-            <button class="btn-sm" data-cmd="startRun" type="button">Start Run</button>
-            <button class="btn-sm" data-cmd="pause" type="button">Pause</button>
-            <button class="btn-sm" data-cmd="resume" type="button">Resume</button>
-            <button class="btn-sm" data-cmd="spawnHeavy" type="button">Spawn Heavy</button>
-            <button class="btn-sm" data-cmd="sim" data-args="[1]" type="button">Sim +1s</button>
-            <button class="btn-sm" data-cmd="sim" data-args="[5]" type="button">Sim +5s</button>
-          </div>
-          <div class="row">
-            <select id="powerup-select">
-              <option value="wrecking_ball">wrecking_ball</option>
-              <option value="shield">shield</option>
-              <option value="slow_mo">slow_mo</option>
-              <option value="beam_me_up">beam_me_up</option>
-            </select>
-            <button class="btn-sm" id="btn-give-powerup" type="button">Give</button>
-            <button class="btn-sm" data-cmd="triggerPowerUp" type="button">Use</button>
-          </div>
-          <div class="row">
-            <select id="car-select">
-              <option value="starter_gt">Red GT</option>
-              <option value="drift_coupe">Frostbite S15</option>
-              <option value="rally_muscle">Alpine Rally V8</option>
-              <option value="apex_racer">Apex Hyperion</option>
-            </select>
-            <button class="btn-sm" id="btn-select-car" type="button">Set Car</button>
+        <div class="u-section" id="game-state-section" style="display:none;">
+          <div class="u-section-head"><span>Game State</span></div>
+          <div class="u-section-body">
+            <div class="kv-grid" id="game-state-grid"></div>
           </div>
         </div>
 
-        <div class="section">
-          <div class="section-title">Run JS Expression</div>
-          <div class="row">
-            <input type="text" id="eval-input" placeholder="e.g. window.game.state.player" />
-            <button class="btn-sm" id="btn-eval" type="button">Run</button>
+        <div class="u-section">
+          <div class="u-section-head">
+            <span>Function Runner</span>
+            <button class="btn-flat" id="btn-logic-refresh" type="button" title="Reload code files">Refresh</button>
           </div>
-          <div class="mono-small" id="eval-output">Output will appear here.</div>
+          <div class="u-section-body">
+            <div class="field">
+              <label for="logic-file-select">Code File</label>
+              <div class="row">
+                <select id="logic-file-select">
+                  <option value="">— Select code file —</option>
+                </select>
+                <button id="btn-logic-edit-file" type="button" title="Open file in Code tab" disabled>Edit</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="logic-fn-select">Function</label>
+              <select id="logic-fn-select" disabled>
+                <option value="">— Select function —</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="logic-fn-args">Arguments <span id="logic-fn-params" style="color:var(--u-text-dim);">(optional)</span></label>
+              <input type="text" id="logic-fn-args" placeholder="e.g. 10, true or [1, &quot;hero&quot;]" disabled />
+            </div>
+            <button id="btn-run-fn" class="primary" type="button" disabled>▶ Run Function</button>
+            <div class="mono-small" id="logic-fn-output">Output will appear here.</div>
+          </div>
+        </div>
+
+        <div class="u-section">
+          <div class="u-section-head"><span>Run JS Expression</span></div>
+          <div class="u-section-body">
+            <div class="row">
+              <input type="text" id="eval-input" placeholder="e.g. window.game || window.player" />
+              <button id="btn-eval" type="button">Run</button>
+            </div>
+            <div class="mono-small" id="eval-output">Output will appear here.</div>
+          </div>
         </div>
       </div>
 
       <!-- TAB: ANDROID BUILD -->
       <div class="tab-pane" id="tab-android">
-        <div class="section">
-          <div class="section-title">Android Build Config</div>
-          <div class="field">
-            <label for="app-name">App Name</label>
-            <input type="text" id="app-name" placeholder="Gridlock Getaway" />
+        <div class="u-section">
+          <div class="u-section-head"><span>Android Build Settings</span></div>
+          <div class="u-section-body">
+            <div class="field">
+              <label for="app-name">App Name</label>
+              <input type="text" id="app-name" placeholder="My Game" />
+            </div>
+            <div class="field">
+              <label for="app-id">Package / App ID</label>
+              <input type="text" id="app-id" placeholder="com.local.mygame" />
+            </div>
+            <div class="field">
+              <label for="build-mode">Build Target</label>
+              <select id="build-mode">
+                <option value="debug">Debug APK (install & test on phone)</option>
+                <option value="release">Release AAB (Google Play bundle)</option>
+                <option value="sync">Sync Capacitor Project Only</option>
+              </select>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="opt-npm-build" />
+              <span>Run <code>npm run build</code> first (if present)</span>
+            </label>
+            <div class="field">
+              <label for="sdk-override">Android SDK Path (optional)</label>
+              <input type="text" id="sdk-override" placeholder="Auto-detected" />
+            </div>
+            <div class="field">
+              <label for="java-override">JAVA_HOME Path (optional)</label>
+              <input type="text" id="java-override" placeholder="Auto-detected" />
+            </div>
+            <button id="btn-build-android" class="primary" type="button">Build for Android</button>
+            <div class="btn-grid">
+              <button id="btn-cancel-build" class="danger" type="button" disabled>Cancel</button>
+              <button id="btn-open-output" type="button" disabled>Open APK Folder</button>
+            </div>
+            <button id="btn-adb-install" type="button" disabled>Install & Launch (ADB)</button>
           </div>
-          <div class="field">
-            <label for="app-id">Package / App ID</label>
-            <input type="text" id="app-id" placeholder="com.local.gridlockgetaway" />
-          </div>
-          <div class="field">
-            <label for="build-mode">Build Target</label>
-            <select id="build-mode">
-              <option value="debug">Debug APK (install & test on phone)</option>
-              <option value="release">Release AAB (Google Play bundle)</option>
-              <option value="sync">Sync Capacitor Project Only</option>
-            </select>
-          </div>
-          <label class="checkbox-row">
-            <input type="checkbox" id="opt-npm-build" />
-            <span>Run <code>npm run build</code> first (if present)</span>
-          </label>
-          <div class="field">
-            <label for="sdk-override">Android SDK Path (optional override)</label>
-            <input type="text" id="sdk-override" placeholder="Auto-detected" />
-          </div>
-          <div class="field">
-            <label for="java-override">JAVA_HOME Path (optional override)</label>
-            <input type="text" id="java-override" placeholder="Auto-detected" />
-          </div>
-
-          <button id="btn-build-android" class="btn-android" type="button">🤖 Build for Android</button>
-          <div class="btn-grid">
-            <button id="btn-cancel-build" class="btn-stop btn-sm" type="button" disabled>Cancel</button>
-            <button id="btn-open-output" class="btn-sm" type="button" disabled>Open APK Folder</button>
-          </div>
-          <button id="btn-adb-install" class="btn-sm" type="button" disabled>📲 Install & Launch on Phone (ADB)</button>
         </div>
 
         <div id="cdn-warning" class="notice" style="display:none;"></div>
 
-        <div class="section">
-          <div class="section-title">
+        <div class="u-section">
+          <div class="u-section-head">
             <span>Toolchain Status</span>
-            <button class="btn-sm" id="btn-recheck-tools" type="button" style="padding:2px 7px;">Refresh</button>
+            <button class="btn-flat" id="btn-recheck-tools" type="button">Refresh</button>
           </div>
-          <div id="toolchain-list">
+          <div class="u-section-body" id="toolchain-list">
             <div class="mono-small">Checking…</div>
           </div>
         </div>
@@ -715,541 +312,123 @@
 
       <!-- TAB: PROJECT INFO -->
       <div class="tab-pane" id="tab-project">
-        <div class="section">
-          <div class="section-title">Project Summary</div>
-          <div class="kv-grid">
-            <div class="kv"><div class="kv-k">Files</div><div class="kv-v" id="pj-files">—</div></div>
-            <div class="kv"><div class="kv-k">Size</div><div class="kv-v" id="pj-size">—</div></div>
-            <div class="kv"><div class="kv-k">3D Models</div><div class="kv-v" id="pj-models">—</div></div>
-            <div class="kv"><div class="kv-k">Audio</div><div class="kv-v" id="pj-audio">—</div></div>
-            <div class="kv"><div class="kv-k">Scripts</div><div class="kv-v" id="pj-scripts">—</div></div>
-            <div class="kv"><div class="kv-k">Entry HTML</div><div class="kv-v" id="pj-entry">—</div></div>
+        <div class="u-section">
+          <div class="u-section-head"><span>Project Summary</span></div>
+          <div class="u-section-body">
+            <div class="kv-grid">
+              <div class="kv"><div class="kv-k">Files</div><div class="kv-v" id="pj-files">—</div></div>
+              <div class="kv"><div class="kv-k">Size</div><div class="kv-v" id="pj-size">—</div></div>
+              <div class="kv"><div class="kv-k">3D Models</div><div class="kv-v" id="pj-models">—</div></div>
+              <div class="kv"><div class="kv-k">Audio</div><div class="kv-v" id="pj-audio">—</div></div>
+              <div class="kv"><div class="kv-k">Scripts</div><div class="kv-v" id="pj-scripts">—</div></div>
+              <div class="kv"><div class="kv-k">Entry HTML</div><div class="kv-v" id="pj-entry">—</div></div>
+            </div>
+            <div id="pj-flags" class="row" style="flex-wrap:wrap; margin-top:4px;"></div>
           </div>
-          <div id="pj-flags" class="row" style="flex-wrap:wrap;"></div>
         </div>
 
-        <div class="section" id="artifacts-section" style="display:none;">
-          <div class="section-title">Built Android Artifacts</div>
-          <div id="artifacts-list"></div>
+        <div class="u-section" id="artifacts-section" style="display:none;">
+          <div class="u-section-head"><span>Built Android Artifacts</span></div>
+          <div class="u-section-body" id="artifacts-list"></div>
         </div>
 
-        <div class="section" id="cdn-section" style="display:none;">
-          <div class="section-title">External CDN URLs Detected</div>
-          <div id="cdn-list" class="mono-small"></div>
+        <div class="u-section" id="cdn-section" style="display:none;">
+          <div class="u-section-head"><span>External CDN URLs</span></div>
+          <div class="u-section-body">
+            <div id="cdn-list" class="mono-small"></div>
+          </div>
         </div>
 
         <div class="notice ok">
-          Android builds are isolated inside <code>.android-build/</code> inside your project folder so your original source files stay untouched.
+          Android builds stay isolated inside <code>.android-build/</code> so your original project files remain untouched.
         </div>
       </div>
     </aside>
 
-    <!-- BOTTOM CONSOLE -->
-    <section class="console">
-      <div class="console-bar">
-        <div class="console-filters">
-          <button class="btn-sm filter-btn active" data-filter="all" type="button">All</button>
-          <button class="btn-sm filter-btn" data-filter="game" type="button">Game</button>
-          <button class="btn-sm filter-btn" data-filter="build" type="button">Android Build</button>
-          <button class="btn-sm filter-btn" data-filter="error" type="button">Errors</button>
+    <!-- HORIZONTAL SPLITTER -->
+    <div class="splitter-h" id="splitter-h" title="Drag to resize bottom dock"></div>
+
+    <!-- BOTTOM DOCK: PROJECT FILE MANAGER + CONSOLE -->
+    <section class="bottom-dock">
+      <div class="panel-tabs">
+        <div class="panel-tabs-left">
+          <button class="panel-tab active" data-bottom="project-files" type="button">Project</button>
+          <button class="panel-tab" data-bottom="console" type="button">
+            <span>Console</span>
+            <span class="console-badge-count" id="console-count-all">0</span>
+            <span class="console-badge-count err" id="console-count-err" style="display:none;">0</span>
+          </button>
         </div>
-        <div class="row" style="gap:10px;">
+        <div class="panel-tabs-right">
           <span class="status-pill">
             <span class="spinner" id="build-spinner"></span>
             <span id="build-phase">Idle</span>
           </span>
-          <button class="btn-sm" id="btn-clear-logs" type="button">Clear</button>
         </div>
       </div>
-      <div class="console-body" id="console-body"></div>
+
+      <!-- BOTTOM PANE: PROJECT FILE MANAGER -->
+      <div class="bottom-pane active" id="bottom-project-files">
+        <div class="fm-toolbar">
+          <div class="sub-group" style="min-width:0; flex:1; overflow:hidden;">
+            <div class="fm-breadcrumbs" id="fm-breadcrumbs"></div>
+          </div>
+          <div class="sub-group">
+            <input type="search" id="fm-search" placeholder="Search assets / code…" style="width:170px; height:20px;" />
+            <label class="checkbox-row" style="font-size:10.5px; color:var(--u-text-muted);" title="Show .git, node_modules, .android-build">
+              <input type="checkbox" id="fm-show-hidden" />
+              <span>Hidden</span>
+            </label>
+            <button class="btn-flat active" id="fm-mode-grid" type="button" title="Grid view">Grid</button>
+            <button class="btn-flat" id="fm-mode-list" type="button" title="List view">List</button>
+            <div class="tb-divider" style="height:14px;"></div>
+            <button class="btn-flat" id="fm-new-file" type="button" title="Create new file">+ File</button>
+            <button class="btn-flat" id="fm-refresh" type="button" title="Refresh files">↻</button>
+          </div>
+        </div>
+
+        <div class="fm-body">
+          <aside class="fm-sidebar" id="fm-sidebar">
+            <div class="fm-section-label">File Types</div>
+            <div id="fm-categories"></div>
+          </aside>
+          <div class="fm-content" id="fm-content">
+            <div class="fm-empty">Load a project to browse assets and game logic files.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- BOTTOM PANE: CONSOLE -->
+      <div class="bottom-pane" id="bottom-console">
+        <div class="console-bar">
+          <div class="console-filters">
+            <button class="btn-flat active filter-btn" data-filter="all" type="button">All</button>
+            <button class="btn-flat filter-btn" data-filter="editor" type="button">Editor</button>
+            <button class="btn-flat filter-btn" data-filter="game" type="button">Game</button>
+            <button class="btn-flat filter-btn" data-filter="build" type="button">Android Build</button>
+            <button class="btn-flat filter-btn" data-filter="error" type="button">Warnings / Errors</button>
+          </div>
+          <div class="sub-group">
+            <button class="btn-flat" id="btn-clear-logs" type="button">Clear</button>
+          </div>
+        </div>
+        <div class="console-body" id="console-body"></div>
+      </div>
     </section>
   </div>
 
-  <script>
-    const els = {
-      projectPath: document.getElementById('project-path'),
-      btnBrowse: document.getElementById('btn-browse'),
-      btnLoad: document.getElementById('btn-load'),
-      btnPlay: document.getElementById('btn-play'),
-      btnIdlePlay: document.getElementById('btn-idle-play'),
-      btnReload: document.getElementById('btn-reload'),
-      btnStop: document.getElementById('btn-stop'),
-      btnBuildTop: document.getElementById('btn-build-top'),
-      btnBuildAndroid: document.getElementById('btn-build-android'),
-      btnCancelBuild: document.getElementById('btn-cancel-build'),
-      btnOpenOutput: document.getElementById('btn-open-output'),
-      btnAdbInstall: document.getElementById('btn-adb-install'),
-      btnOpenTab: document.getElementById('btn-open-tab'),
-      btnOpenProject: document.getElementById('btn-open-project'),
-      btnRecheckTools: document.getElementById('btn-recheck-tools'),
-      btnClearLogs: document.getElementById('btn-clear-logs'),
-      btnGivePowerup: document.getElementById('btn-give-powerup'),
-      btnSelectCar: document.getElementById('btn-select-car'),
-      btnEval: document.getElementById('btn-eval'),
+  <!-- SIMPLE MODAL DIALOG (Create / Rename / Delete) -->
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head" id="modal-title">Action</div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot">
+        <button id="modal-cancel" type="button">Cancel</button>
+        <button id="modal-ok" class="primary" type="button">OK</button>
+      </div>
+    </div>
+  </div>
 
-      frameShell: document.getElementById('frame-shell'),
-      iframe: document.getElementById('preview-frame'),
-      idleState: document.getElementById('idle-state'),
-      idleSub: document.getElementById('idle-sub'),
-      stageName: document.getElementById('stage-project-name'),
-      stageEntry: document.getElementById('stage-entry-badge'),
-
-      appName: document.getElementById('app-name'),
-      appId: document.getElementById('app-id'),
-      buildMode: document.getElementById('build-mode'),
-      optNpmBuild: document.getElementById('opt-npm-build'),
-      sdkOverride: document.getElementById('sdk-override'),
-      javaOverride: document.getElementById('java-override'),
-      cdnWarning: document.getElementById('cdn-warning'),
-      toolchainList: document.getElementById('toolchain-list'),
-
-      consoleBody: document.getElementById('console-body'),
-      buildSpinner: document.getElementById('build-spinner'),
-      buildPhase: document.getElementById('build-phase'),
-      handleBadge: document.getElementById('handle-badge'),
-      powerupSelect: document.getElementById('powerup-select'),
-      carSelect: document.getElementById('car-select'),
-      evalInput: document.getElementById('eval-input'),
-      evalOutput: document.getElementById('eval-output'),
-    };
-
-    let currentProject = null;
-    let isPlaying = false;
-    let lastArtifactPath = null;
-    let logFilter = 'all';
-    const logs = [];
-
-    function addLog(source, level, message, time) {
-      const entry = {
-        source,
-        level,
-        message: String(message),
-        time: time || new Date().toLocaleTimeString(),
-      };
-      logs.push(entry);
-      if (logs.length > 1000) logs.shift();
-      if (matchesFilter(entry)) {
-        appendLogElement(entry);
-      }
-    }
-
-    function matchesFilter(entry) {
-      if (logFilter === 'all') return true;
-      if (logFilter === 'error') return entry.level === 'error' || entry.level === 'warn';
-      return entry.source === logFilter;
-    }
-
-    function appendLogElement(entry) {
-      const row = document.createElement('div');
-      row.className = 'log-line';
-      const t = document.createElement('span');
-      t.className = 'log-time';
-      t.textContent = entry.time;
-      const s = document.createElement('span');
-      s.className = `log-src ${entry.source}`;
-      s.textContent = entry.source;
-      const m = document.createElement('span');
-      m.className = `log-msg ${entry.level}`;
-      m.textContent = entry.message;
-      row.append(t, s, m);
-      els.consoleBody.appendChild(row);
-      els.consoleBody.scrollTop = els.consoleBody.scrollHeight;
-    }
-
-    function rerenderLogs() {
-      els.consoleBody.innerHTML = '';
-      for (const entry of logs) {
-        if (matchesFilter(entry)) appendLogElement(entry);
-      }
-    }
-
-    function switchTab(name) {
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-      document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
-    }
-
-    document.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-    });
-
-    document.querySelectorAll('.filter-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        logFilter = btn.dataset.filter;
-        document.querySelectorAll('.filter-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        rerenderLogs();
-      });
-    });
-
-    document.querySelectorAll('.aspect-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mode = btn.dataset.aspect;
-        document.querySelectorAll('.aspect-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        els.frameShell.classList.remove('landscape', 'fill');
-        if (mode === 'landscape') els.frameShell.classList.add('landscape');
-        if (mode === 'fill') els.frameShell.classList.add('fill');
-      });
-    });
-
-    function formatBytes(bytes) {
-      if (bytes < 1024) return `${bytes} B`;
-      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-    }
-
-    async function loadProject(pathToLoad) {
-      const target = (pathToLoad ?? els.projectPath.value).trim();
-      if (!target) {
-        addLog('editor', 'warn', 'Please paste a project folder path first.');
-        return;
-      }
-      try {
-        const res = await fetch('/api/project/load', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectPath: target }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load project');
-
-        currentProject = data;
-        els.projectPath.value = data.path;
-        els.stageName.textContent = data.name;
-        els.stageEntry.style.display = 'inline-block';
-        els.stageEntry.className = data.entryHtml ? 'badge ok' : 'badge bad';
-        els.stageEntry.textContent = data.entryHtml || 'No index.html';
-
-        els.appName.value = data.name;
-        els.appId.value = data.defaultAppId;
-        els.optNpmBuild.checked = Boolean(data.hasBuildScript);
-
-        document.getElementById('pj-files').textContent = data.stats.files;
-        document.getElementById('pj-size').textContent = formatBytes(data.stats.totalBytes);
-        document.getElementById('pj-models').textContent = data.stats.models;
-        document.getElementById('pj-audio').textContent = data.stats.audio;
-        document.getElementById('pj-scripts').textContent = data.stats.scripts;
-        document.getElementById('pj-entry').textContent = data.entryHtml || 'Missing';
-
-        const flags = document.getElementById('pj-flags');
-        flags.innerHTML = '';
-        [
-          ['src/', data.hasSrc],
-          ['dist/', data.hasDist],
-          ['assets/', data.hasAssets],
-          ['package.json', data.hasPackageJson],
-          ['Capacitor', data.hasCapacitorConfig],
-          ['android/', data.hasAndroidDir],
-        ].forEach(([label, ok]) => {
-          const b = document.createElement('span');
-          b.className = `badge ${ok ? 'ok' : 'info'}`;
-          b.textContent = `${ok ? '✓' : '·'} ${label}`;
-          flags.appendChild(b);
-        });
-
-        const artifactsSection = document.getElementById('artifacts-section');
-        const artifactsList = document.getElementById('artifacts-list');
-        if (data.artifacts && data.artifacts.length > 0) {
-          artifactsSection.style.display = 'flex';
-          lastArtifactPath = data.artifacts[0].path;
-          els.btnOpenOutput.disabled = false;
-          els.btnAdbInstall.disabled = false;
-          artifactsList.innerHTML = data.artifacts.map((a) =>
-            `<div class="mono-small" style="margin-bottom:4px;"><strong style="color:#4ade80;">${a.name}</strong> (${formatBytes(a.size)})<br/>${a.path}</div>`
-          ).join('');
-        } else {
-          artifactsSection.style.display = 'none';
-        }
-
-        const cdnSection = document.getElementById('cdn-section');
-        const cdnList = document.getElementById('cdn-list');
-        if (data.cdnUrls && data.cdnUrls.length > 0) {
-          cdnSection.style.display = 'flex';
-          cdnList.innerHTML = data.cdnUrls.map((u) => `• ${u}`).join('<br/>');
-          els.cdnWarning.style.display = 'block';
-          els.cdnWarning.textContent =
-            `Heads up: ${data.entryHtml} loads ${data.cdnUrls.length} external URL(s) from CDN (like Three.js / Rapier). The Android APK will need internet unless you bundle those libraries locally.`;
-        } else {
-          cdnSection.style.display = 'none';
-          els.cdnWarning.style.display = 'none';
-        }
-
-        els.idleSub.innerHTML = data.entryHtml
-          ? `Loaded <strong>${data.name}</strong> (${data.stats.files} files). Click <strong>Play</strong> to test live.`
-          : `No <code>index.html</code> found in this folder.`;
-
-        addLog('editor', 'info', `Loaded project: ${data.path}`);
-        if (isPlaying) startPreview();
-        await checkToolchain();
-      } catch (err) {
-        addLog('editor', 'error', err.message);
-      }
-    }
-
-    async function checkToolchain() {
-      const q = currentProject ? `?projectPath=${encodeURIComponent(currentProject.path)}` : '';
-      try {
-        const res = await fetch(`/api/toolchain${q}`);
-        const t = await res.json();
-        const rows = [
-          ['Node.js', t.node.ok, t.node.version || 'Missing', t.node.path],
-          ['npm', t.npm.ok, t.npm.version || 'Missing', t.npm.path],
-          ['JDK (Java)', t.java.ok, t.java.ok ? 'Found' : 'Missing', t.java.javaHome || t.java.path],
-          ['Android SDK', t.androidSdk.ok, t.androidSdk.ok ? `${t.androidSdk.platforms.length} platform(s)` : 'Missing', t.androidSdk.path],
-          ['ADB', t.adb.ok, t.adb.ok ? 'Found' : 'Missing', t.adb.path],
-          ['Capacitor', t.capacitor.ok, t.capacitor.ok ? 'Ready' : 'Auto-install on build', t.capacitor.buildDir],
-        ];
-        els.toolchainList.innerHTML = rows.map(([name, ok, status, detail]) => {
-          const cls = ok ? 'ok' : name === 'Capacitor' || name === 'ADB' ? 'warn' : 'bad';
-          return `<div class="tool-row" title="${detail || ''}"><span>${name}</span><span class="badge ${cls}">${status}</span></div>`;
-        }).join('');
-
-        if (t.androidSdk.path && !els.sdkOverride.value) {
-          els.sdkOverride.placeholder = t.androidSdk.path;
-        }
-        if (t.java.javaHome && !els.javaOverride.value) {
-          els.javaOverride.placeholder = t.java.javaHome;
-        }
-      } catch (err) {
-        els.toolchainList.innerHTML = `<div class="mono-small" style="color:#f87171;">Failed: ${err.message}</div>`;
-      }
-    }
-
-    function startPreview() {
-      if (!currentProject || !currentProject.entryHtml) {
-        addLog('editor', 'warn', 'Load a folder with index.html before pressing Play.');
-        return;
-      }
-      isPlaying = true;
-      const entry = currentProject.entryHtml;
-      els.iframe.src = `/preview/${entry}?t=${Date.now()}`;
-      els.iframe.classList.add('running');
-      els.idleState.classList.add('hidden');
-      els.btnReload.disabled = false;
-      els.btnStop.disabled = false;
-      els.handleBadge.className = 'badge info';
-      els.handleBadge.textContent = 'Running';
-      addLog('editor', 'info', `Playing /preview/${entry}`);
-    }
-
-    function stopPreview() {
-      isPlaying = false;
-      els.iframe.src = 'about:blank';
-      els.iframe.classList.remove('running');
-      els.idleState.classList.remove('hidden');
-      els.btnReload.disabled = true;
-      els.btnStop.disabled = true;
-      els.handleBadge.className = 'badge warn';
-      els.handleBadge.textContent = 'Stopped';
-      addLog('editor', 'info', 'Preview stopped.');
-    }
-
-    function sendGameCmd(action, args = []) {
-      if (!isPlaying) {
-        addLog('editor', 'warn', 'Press Play first to send game logic commands.');
-        return;
-      }
-      els.iframe.contentWindow?.postMessage({ type: 'editor:cmd', action, args }, '*');
-    }
-
-    function setBuildingUi(running, phase = 'idle') {
-      els.btnBuildAndroid.disabled = running;
-      els.btnBuildTop.disabled = running;
-      els.btnCancelBuild.disabled = !running;
-      els.buildSpinner.classList.toggle('active', running);
-      els.buildPhase.textContent = running ? `Building: ${phase}` : 'Idle';
-    }
-
-    async function triggerAndroidBuild() {
-      if (!currentProject) {
-        addLog('editor', 'warn', 'Load a project folder first.');
-        return;
-      }
-      switchTab('android');
-      logFilter = 'build';
-      document.querySelectorAll('.filter-btn').forEach((b) => b.classList.toggle('active', b.dataset.filter === 'build'));
-      rerenderLogs();
-
-      try {
-        const res = await fetch('/api/build/android', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            projectPath: currentProject.path,
-            appName: els.appName.value.trim() || currentProject.name,
-            appId: els.appId.value.trim() || currentProject.defaultAppId,
-            mode: els.buildMode.value,
-            runNpmBuild: els.optNpmBuild.checked,
-            androidSdkPath: els.sdkOverride.value.trim() || undefined,
-            javaHomePath: els.javaOverride.value.trim() || undefined,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not start build');
-        setBuildingUi(true, 'starting');
-      } catch (err) {
-        addLog('build', 'error', err.message);
-      }
-    }
-
-    // Wire events
-    els.btnBrowse.addEventListener('click', async () => {
-      els.btnBrowse.disabled = true;
-      try {
-        const res = await fetch('/api/browse', { method: 'POST' });
-        const data = await res.json();
-        if (data.path) {
-          els.projectPath.value = data.path;
-          await loadProject(data.path);
-        } else if (data.error) {
-          addLog('editor', 'warn', data.error);
-        }
-      } finally {
-        els.btnBrowse.disabled = false;
-      }
-    });
-
-    els.btnLoad.addEventListener('click', () => loadProject());
-    els.projectPath.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') loadProject();
-    });
-
-    els.btnPlay.addEventListener('click', startPreview);
-    els.btnIdlePlay.addEventListener('click', startPreview);
-    els.btnReload.addEventListener('click', startPreview);
-    els.btnStop.addEventListener('click', stopPreview);
-
-    els.btnBuildTop.addEventListener('click', triggerAndroidBuild);
-    els.btnBuildAndroid.addEventListener('click', triggerAndroidBuild);
-
-    els.btnCancelBuild.addEventListener('click', async () => {
-      await fetch('/api/build/cancel', { method: 'POST' });
-    });
-
-    els.btnOpenOutput.addEventListener('click', async () => {
-      if (!lastArtifactPath) return;
-      await fetch('/api/open-folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: lastArtifactPath }),
-      });
-    });
-
-    els.btnOpenProject.addEventListener('click', async () => {
-      if (!currentProject) return;
-      await fetch('/api/open-folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: currentProject.path }),
-      });
-    });
-
-    els.btnOpenTab.addEventListener('click', () => {
-      if (!currentProject?.entryHtml) return;
-      window.open(`/preview/${currentProject.entryHtml}`, '_blank');
-    });
-
-    els.btnAdbInstall.addEventListener('click', async () => {
-      try {
-        const res = await fetch('/api/adb/install', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apkPath: lastArtifactPath, appId: els.appId.value.trim() }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'ADB install failed');
-      } catch (err) {
-        addLog('build', 'error', err.message);
-      }
-    });
-
-    els.btnRecheckTools.addEventListener('click', checkToolchain);
-    els.btnClearLogs.addEventListener('click', () => {
-      logs.length = 0;
-      els.consoleBody.innerHTML = '';
-    });
-
-    document.querySelectorAll('[data-cmd]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const args = btn.dataset.args ? JSON.parse(btn.dataset.args) : [];
-        sendGameCmd(btn.dataset.cmd, args);
-      });
-    });
-
-    els.btnGivePowerup.addEventListener('click', () => {
-      sendGameCmd('givePowerUp', [els.powerupSelect.value]);
-    });
-    els.btnSelectCar.addEventListener('click', () => {
-      sendGameCmd('selectCar', [els.carSelect.value]);
-    });
-
-    els.btnEval.addEventListener('click', () => {
-      const code = els.evalInput.value.trim();
-      if (code) sendGameCmd('eval', [code]);
-    });
-    els.evalInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') els.btnEval.click();
-    });
-
-    // Listen to messages from game preview iframe
-    window.addEventListener('message', (e) => {
-      const d = e.data;
-      if (!d || typeof d !== 'object') return;
-      if (d.type === 'editor:console') {
-        addLog('game', d.level || 'log', d.message);
-      } else if (d.type === 'editor:evalResult') {
-        els.evalOutput.textContent = d.result;
-        els.evalOutput.style.color = d.ok ? '#4ade80' : '#f87171';
-      } else if (d.type === 'editor:state') {
-        if (d.hasGameHandle && d.state) {
-          const s = d.state;
-          els.handleBadge.className = 'badge ok';
-          els.handleBadge.textContent = 'window.game ✓';
-          document.getElementById('st-screen').textContent = s.screen ?? '—';
-          document.getElementById('st-score').textContent = s.score != null ? `${s.score}s` : '—';
-          document.getElementById('st-best').textContent = s.bestScore != null ? `${s.bestScore}s` : '—';
-          document.getElementById('st-phase').textContent = s.phase ?? '—';
-          document.getElementById('st-car').textContent = s.selectedCarName ?? s.selectedCarId ?? '—';
-          document.getElementById('st-police').textContent = `${s.policeCount ?? 0} / ${s.heavyCount ?? 0}`;
-          document.getElementById('st-wrecked').textContent = s.policeWrecked ?? '—';
-          document.getElementById('st-speed').textContent = s.player?.speed != null ? s.player.speed.toFixed(1) : '—';
-          document.getElementById('st-surface').textContent = `${s.drifting ? 'DRIFT' : 'grip'} / ${s.onIce ? 'ICE' : 'dry'}`;
-          document.getElementById('st-power').textContent = s.activePowerUp || s.heldPowerUp || 'none';
-        } else if (isPlaying) {
-          els.handleBadge.className = 'badge info';
-          els.handleBadge.textContent = 'Running (no handle)';
-        }
-      }
-    });
-
-    // SSE build stream
-    const evt = new EventSource('/api/build/events');
-    evt.addEventListener('log', (e) => {
-      const entry = JSON.parse(e.data);
-      addLog(entry.source || 'build', entry.level || 'info', entry.message, entry.time);
-    });
-    evt.addEventListener('buildStatus', (e) => {
-      const st = JSON.parse(e.data);
-      setBuildingUi(Boolean(st.running), st.phase || 'working');
-    });
-    evt.addEventListener('buildDone', async (e) => {
-      const d = JSON.parse(e.data);
-      if (d.ok && d.artifactPath) {
-        lastArtifactPath = d.artifactPath;
-        els.btnOpenOutput.disabled = false;
-        els.btnAdbInstall.disabled = d.mode === 'sync';
-        if (currentProject) await loadProject(currentProject.path);
-      }
-    });
-
-    // Boot
-    (async function init() {
-      const res = await fetch('/api/info');
-      const info = await res.json();
-      if (info.defaultProjectPath) {
-        els.projectPath.value = info.defaultProjectPath;
-        await loadProject(info.defaultProjectPath);
-      }
-      setBuildingUi(Boolean(info.isBuilding));
-    })();
-  </script>
+  <script type="module" src="/editor/app.js"></script>
 </body>
 </html>

@@ -188,13 +188,13 @@ function buildProjectTree(showHidden = false, maxDepth = 6) {
   return { rootName: path.basename(root), tree, counts, models };
 }
 
-function listProjectFiles({ dir = '', category = 'all', q = '', showHidden = false } = {}) {
+function listProjectFiles({ dir = '', category = 'all', q = '', showHidden = false, flat = false } = {}) {
   const safeDir = resolveSafeProjectPath(dir);
   if (!isDir(safeDir)) {
     throw new Error(`Directory not found: ${dir || '/'}`);
   }
   const query = String(q || '').trim().toLowerCase();
-  const recursive = Boolean(query) || (category && category !== 'all');
+  const recursive = Boolean(flat) || Boolean(query) || (category && category !== 'all');
   const items = [];
   const root = path.resolve(activeProjectPath);
 
@@ -245,7 +245,7 @@ function listProjectFiles({ dir = '', category = 'all', q = '', showHidden = fal
         if (shouldSkipBrowserEntry(ent.name, showHidden)) continue;
         const abs = path.join(curDir, ent.name);
         if (ent.isDirectory()) {
-          if (query && ent.name.toLowerCase().includes(query) && (!category || category === 'all')) {
+          if (!flat && query && ent.name.toLowerCase().includes(query) && (!category || category === 'all')) {
             pushEntry(abs, ent);
             safety++;
           }
@@ -501,6 +501,19 @@ async function detectToolchain(projectPath = activeProjectPath) {
 }
 
 function findEntryHtml(projectPath) {
+  const rootHtml = path.join(projectPath, 'index.html');
+  const distHtml = path.join(projectPath, 'dist', 'index.html');
+  // If root index.html references raw TypeScript source (.ts/.tsx) and dist/index.html exists, play the compiled build!
+  if (fileExists(rootHtml) && fileExists(distHtml)) {
+    try {
+      const content = fs.readFileSync(rootHtml, 'utf8');
+      if (/<script[^>]+src=["'][^"']+\.tsx?["']/i.test(content)) {
+        return 'dist/index.html';
+      }
+    } catch {
+      // fall through to normal priority
+    }
+  }
   const candidates = ['index.html', 'public/index.html', 'dist/index.html', 'www/index.html'];
   for (const rel of candidates) {
     if (fileExists(path.join(projectPath, rel))) return rel.replace(/\\/g, '/');
@@ -642,8 +655,74 @@ function inspectProject(projectPath) {
   };
 }
 
+function parseFunctionsFromCode(source) {
+  const lines = String(source || '').split(/\r?\n/);
+  const seen = new Set();
+  const fns = [];
+  const skipNames = new Set([
+    'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'catch', 'finally',
+    'return', 'throw', 'with', 'super', 'constructor', 'typeof', 'delete',
+    'void', 'await', 'yield', 'new', 'function', 'class', 'import', 'export',
+    'get', 'set',
+  ]);
+
+  const addFn = (name, rawParams, kind, line) => {
+    if (!name || skipNames.has(name) || seen.has(name)) return;
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return;
+    seen.add(name);
+    const params = String(rawParams || '')
+      .split(',')
+      .map((p) => p.trim().split('=')[0].trim())
+      .filter(Boolean);
+    fns.push({ name, params, kind, line });
+  };
+
+  let inBlockComment = false;
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (inBlockComment) {
+      const endIdx = line.indexOf('*/');
+      if (endIdx === -1) continue;
+      line = line.slice(endIdx + 2);
+      inBlockComment = false;
+    }
+    line = line.replace(/\/\*.*?\*\//g, '');
+    const bcStart = line.indexOf('/*');
+    if (bcStart !== -1) {
+      line = line.slice(0, bcStart);
+      inBlockComment = true;
+    }
+    line = line.replace(/\/\/.*$/, '');
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    let m;
+    // function foo(a, b) / export async function foo(a, b)
+    if ((m = trimmed.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/))) {
+      addFn(m[1], m[2], 'function', i + 1);
+      continue;
+    }
+    // const foo = async (a, b) => / let foo = function(a, b)
+    if ((m = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\*?\s*)?\(([^)]*)\)\s*(?:=>|\{)/))) {
+      addFn(m[1], m[2], 'arrow', i + 1);
+      continue;
+    }
+    // const foo = x =>
+    if ((m = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/))) {
+      addFn(m[1], m[2], 'arrow', i + 1);
+      continue;
+    }
+    // Class / object method: foo(a, b) {
+    if ((m = trimmed.match(/^(?:static\s+)?(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*[\w<>\[\]|& ]+)?\s*\{/))) {
+      addFn(m[1], m[2], 'method', i + 1);
+    }
+  }
+
+  return fns;
+}
+
 function injectPreviewBridge(html) {
-  const bridge = `<script data-local-editor-bridge="true">
+  const bridge = String.raw`<script data-local-editor-bridge="true">
 (function () {
   function send(level, args) {
     try {
@@ -652,7 +731,7 @@ function injectPreviewBridge(html) {
         if (typeof a === 'object' && a !== null) {
           try { return JSON.stringify(a); } catch (_) { return String(a); }
         }
-        return String(a);
+        try { return String(a); } catch (_) { return '[value]'; }
       }).join(' ');
       parent.postMessage({ type: 'editor:console', level: level, message: msg }, '*');
     } catch (_) {}
@@ -672,7 +751,141 @@ function injectPreviewBridge(html) {
   });
   window.addEventListener('message', function (e) {
     const d = e.data;
-    if (!d || d.type !== 'editor:cmd') return;
+    if (!d) return;
+    if (d.type === 'editor:getScene') {
+      try {
+        const sc = (window.game && window.game.scene) || window.scene || null;
+        if (!sc || !Array.isArray(sc.children)) {
+          parent.postMessage({ type: 'editor:sceneData', ok: false, objects: [] }, '*');
+          return;
+        }
+        const out = [];
+        const walk = function (obj, depth) {
+          if (!obj || depth > 4 || out.length > 250) return;
+          const pos = obj.position ? { x: Number(obj.position.x || 0), y: Number(obj.position.y || 0), z: Number(obj.position.z || 0) } : { x: 0, y: 0, z: 0 };
+          const rot = obj.rotation ? { x: Number((obj.rotation.x || 0) * 180 / Math.PI), y: Number((obj.rotation.y || 0) * 180 / Math.PI), z: Number((obj.rotation.z || 0) * 180 / Math.PI) } : { x: 0, y: 0, z: 0 };
+          const scl = obj.scale ? { x: Number(obj.scale.x ?? 1), y: Number(obj.scale.y ?? 1), z: Number(obj.scale.z ?? 1) } : { x: 1, y: 1, z: 1 };
+          if (depth > 0) {
+            out.push({
+              id: obj.uuid || ('live_' + out.length),
+              name: obj.name || obj.type || 'Object',
+              type: obj.type || 'Object3D',
+              depth: depth - 1,
+              visible: obj.visible !== false,
+              position: pos,
+              rotation: rot,
+              scale: scl,
+            });
+          }
+          if (Array.isArray(obj.children)) {
+            for (let i = 0; i < obj.children.length; i++) walk(obj.children[i], depth + 1);
+          }
+        };
+        walk(sc, 0);
+        parent.postMessage({ type: 'editor:sceneData', ok: true, objects: out }, '*');
+      } catch (err) {
+        parent.postMessage({ type: 'editor:sceneData', ok: false, error: String(err), objects: [] }, '*');
+      }
+      return;
+    }
+    if (d.type === 'editor:setSceneObject') {
+      try {
+        const sc = (window.game && window.game.scene) || window.scene || null;
+        if (!sc) return;
+        let found = null;
+        const findObj = function (obj) {
+          if (!obj || found) return;
+          if (obj.uuid === d.id) { found = obj; return; }
+          if (Array.isArray(obj.children)) {
+            for (let i = 0; i < obj.children.length; i++) findObj(obj.children[i]);
+          }
+        };
+        findObj(sc);
+        if (found) {
+          if (d.name !== undefined) found.name = d.name;
+          if (d.visible !== undefined) found.visible = Boolean(d.visible);
+          if (d.position && found.position) {
+            found.position.x = Number(d.position.x);
+            found.position.y = Number(d.position.y);
+            found.position.z = Number(d.position.z);
+          }
+          if (d.rotation && found.rotation) {
+            found.rotation.x = Number(d.rotation.x) * Math.PI / 180;
+            found.rotation.y = Number(d.rotation.y) * Math.PI / 180;
+            found.rotation.z = Number(d.rotation.z) * Math.PI / 180;
+          }
+          if (d.scale && found.scale) {
+            found.scale.x = Number(d.scale.x);
+            found.scale.y = Number(d.scale.y);
+            found.scale.z = Number(d.scale.z);
+          }
+        }
+      } catch (_) {}
+      return;
+    }
+    if (d.type === 'editor:runFn') {
+      (async function () {
+        const fnName = String(d.name || '').trim();
+        const args = Array.isArray(d.args) ? d.args : [];
+        const filePath = String(d.filePath || '').trim();
+        try {
+          let target = null;
+          let ctx = null;
+          let where = '';
+
+          if (window.game && typeof window.game[fnName] === 'function') {
+            target = window.game[fnName];
+            ctx = window.game;
+            where = 'window.game.' + fnName;
+          } else if (window.game && window.game.player && typeof window.game.player[fnName] === 'function') {
+            target = window.game.player[fnName];
+            ctx = window.game.player;
+            where = 'window.game.player.' + fnName;
+          } else if (window.player && typeof window.player[fnName] === 'function') {
+            target = window.player[fnName];
+            ctx = window.player;
+            where = 'window.player.' + fnName;
+          } else if (typeof window[fnName] === 'function') {
+            target = window[fnName];
+            ctx = window;
+            where = 'window.' + fnName;
+          } else if (filePath && /\.(m?js|cjs)$/i.test(filePath)) {
+            const mod = await import('/preview/' + filePath.replace(/^\/+/, ''));
+            if (typeof mod[fnName] === 'function') {
+              target = mod[fnName];
+              ctx = mod;
+              where = filePath + ' → ' + fnName;
+            } else if (mod.default && typeof mod.default[fnName] === 'function') {
+              target = mod.default[fnName];
+              ctx = mod.default;
+              where = filePath + '.default.' + fnName;
+            }
+          }
+
+          if (!target) {
+            parent.postMessage({
+              type: 'editor:fnResult',
+              ok: false,
+              name: fnName,
+              result: 'Function "' + fnName + '" is not exposed on window/game or exported as an ES module function.',
+            }, '*');
+            return;
+          }
+
+          const ret = await target.apply(ctx, args);
+          let formatted = 'undefined';
+          if (ret !== undefined) {
+            try { formatted = typeof ret === 'object' ? JSON.stringify(ret) : String(ret); }
+            catch (_) { formatted = String(ret); }
+          }
+          parent.postMessage({ type: 'editor:fnResult', ok: true, name: fnName, where, result: formatted }, '*');
+        } catch (err) {
+          parent.postMessage({ type: 'editor:fnResult', ok: false, name: fnName, result: err?.message || String(err) }, '*');
+        }
+      })();
+      return;
+    }
+    if (d.type !== 'editor:cmd') return;
     try {
       const g = window.game;
       if (d.action === 'eval') {
@@ -692,16 +905,81 @@ function injectPreviewBridge(html) {
       send('error', ['Command failed:', err]);
     }
   });
+  let _bootTime = Date.now();
+  let _frames = 0;
+  let _lastFpsAt = performance.now();
+  let _fps = 0;
+  (function countFps() {
+    _frames++;
+    const now = performance.now();
+    if (now - _lastFpsAt >= 500) {
+      _fps = Math.round((_frames * 1000) / (now - _lastFpsAt));
+      _frames = 0;
+      _lastFpsAt = now;
+    }
+    requestAnimationFrame(countFps);
+  })();
+
+  function safeSnapshot(obj, depth) {
+    if (!obj || typeof obj !== 'object' || depth > 2) return null;
+    const out = {};
+    const keys = Object.keys(obj).slice(0, 28);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k.startsWith('_')) continue;
+      let v;
+      try { v = obj[k]; } catch (_) { continue; }
+      if (typeof v === 'function' || v === undefined) continue;
+      if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        out[k] = typeof v === 'number' && !Number.isFinite(v) ? String(v) : v;
+      } else if (Array.isArray(v)) {
+        out[k] = 'Array(' + v.length + ')';
+      } else if (typeof v === 'object') {
+        if (typeof v.x === 'number' && typeof v.y === 'number') {
+          const x = Number(v.x).toFixed(2);
+          const y = Number(v.y).toFixed(2);
+          out[k] = typeof v.z === 'number' ? x + ', ' + y + ', ' + Number(v.z).toFixed(2) : x + ', ' + y;
+        } else if (depth < 1) {
+          const sub = safeSnapshot(v, depth + 1);
+          if (sub && Object.keys(sub).length > 0) out[k] = sub;
+        }
+      }
+    }
+    return out;
+  }
+
   setInterval(function () {
     try {
       const g = window.game;
-      if (g && g.state) {
-        parent.postMessage({ type: 'editor:state', hasGameHandle: true, state: g.state }, '*');
-      } else {
-        parent.postMessage({ type: 'editor:state', hasGameHandle: false, state: null }, '*');
+      let source = null;
+      let rawState = null;
+      let rawPlayer = null;
+
+      if (g && typeof g === 'object') {
+        source = 'window.game';
+        rawState = g.state && typeof g.state === 'object' ? g.state : g;
+        rawPlayer = (g.state && g.state.player) || g.player || window.player || null;
+      } else if (window.player && typeof window.player === 'object') {
+        source = 'window.player';
+        rawPlayer = window.player;
+        rawState = window.state && typeof window.state === 'object' ? window.state : null;
+      } else if (window.state && typeof window.state === 'object') {
+        source = 'window.state';
+        rawState = window.state;
+        rawPlayer = window.state.player || null;
       }
+
+      parent.postMessage({
+        type: 'editor:state',
+        hasGameHandle: Boolean(source),
+        source: source,
+        fps: _fps,
+        uptime: Math.floor((Date.now() - _bootTime) / 1000),
+        player: rawPlayer ? safeSnapshot(rawPlayer, 0) : null,
+        state: rawState ? safeSnapshot(rawState, 0) : null,
+      }, '*');
     } catch (_) {}
-  }, 200);
+  }, 250);
 })();
 </script>`;
 
@@ -717,12 +995,21 @@ function servePreview(req, res, pathname) {
   let relPath = relRaw || entry;
   if (relPath.endsWith('/')) relPath += 'index.html';
 
-  const fullPath = path.resolve(activeProjectPath, relPath);
+  let fullPath = path.resolve(activeProjectPath, relPath);
   const rootWithSep = activeProjectPath.endsWith(path.sep) ? activeProjectPath : activeProjectPath + path.sep;
   if (fullPath !== activeProjectPath && !fullPath.startsWith(rootWithSep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
+  }
+
+  // Fallback for built subfolder entries (e.g. dist/index.html requesting ./assets/...)
+  if ((!fileExists(fullPath) || isDir(fullPath)) && entry.includes('/')) {
+    const entryDir = path.dirname(entry);
+    const altPath = path.resolve(activeProjectPath, entryDir, relPath);
+    if (altPath.startsWith(rootWithSep) && fileExists(altPath) && !isDir(altPath)) {
+      fullPath = altPath;
+    }
   }
 
   if (!fileExists(fullPath) || isDir(fullPath)) {
@@ -892,6 +1179,31 @@ function writeLocalProperties(androidDir, sdkPath) {
   fs.writeFileSync(path.join(androidDir, 'local.properties'), `sdk.dir=${escaped}\n`, 'utf8');
 }
 
+function buildChildEnv({ javaHome = null, androidSdk = null } = {}) {
+  const env = { ...process.env };
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  const existingPath = env[pathKey] || '';
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === 'path') delete env[k];
+  }
+
+  const extras = [];
+  const nodeDir = path.dirname(process.execPath);
+  if (nodeDir && isDir(nodeDir)) extras.push(nodeDir);
+  if (javaHome) {
+    env.JAVA_HOME = javaHome;
+    extras.push(path.join(javaHome, 'bin'));
+  }
+  if (androidSdk) {
+    env.ANDROID_HOME = androidSdk;
+    env.ANDROID_SDK_ROOT = androidSdk;
+    extras.push(path.join(androidSdk, 'platform-tools'));
+  }
+
+  env[pathKey] = [...extras, existingPath].filter(Boolean).join(path.delimiter);
+  return env;
+}
+
 async function runAndroidBuild(options) {
   if (isBuilding) {
     throw new Error('A build is already running');
@@ -906,8 +1218,9 @@ async function runAndroidBuild(options) {
   const appId = (options.appId || `com.local.${safeSlug(appName)}`).trim();
   const runNpmBuild = Boolean(options.runNpmBuild);
 
-  const npmBin = await findExecutable(IS_WIN ? 'npm.cmd' : 'npm');
-  const npxBin = await findExecutable(IS_WIN ? 'npx.cmd' : 'npx');
+  const nodeDir = path.dirname(process.execPath);
+  const npmBin = await findExecutable(IS_WIN ? 'npm.cmd' : 'npm', [path.join(nodeDir, IS_WIN ? 'npm.cmd' : 'npm')]);
+  const npxBin = await findExecutable(IS_WIN ? 'npx.cmd' : 'npx', [path.join(nodeDir, IS_WIN ? 'npx.cmd' : 'npx')]);
 
   try {
     emitLog('info', `=== Android Build Started (${mode.toUpperCase()}) ===`);
@@ -943,16 +1256,7 @@ async function runAndroidBuild(options) {
       emitLog('info', `Using ANDROID_HOME: ${androidSdk}`);
     }
 
-    const env = { ...process.env };
-    if (javaHome) {
-      env.JAVA_HOME = javaHome;
-      env.PATH = `${path.join(javaHome, 'bin')}${path.delimiter}${env.PATH || ''}`;
-    }
-    if (androidSdk) {
-      env.ANDROID_HOME = androidSdk;
-      env.ANDROID_SDK_ROOT = androidSdk;
-      env.PATH = `${path.join(androidSdk, 'platform-tools')}${path.delimiter}${env.PATH || ''}`;
-    }
+    const env = buildChildEnv({ javaHome, androidSdk });
 
     // Optional pre-build step if project has npm run build
     if (runNpmBuild && projectInfo.hasBuildScript) {
@@ -1118,6 +1422,418 @@ function openFolderInExplorer(targetPath) {
   return true;
 }
 
+const SKIP_SCENE_JSON_NAMES = new Set([
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'jsconfig.json',
+  'capacitor.config.json',
+  'pillowfort.scene.json',
+]);
+
+function roundNum(n, places = 4) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  const f = Math.pow(10, places);
+  return Math.round(v * f) / f;
+}
+
+function readVec3Like(val, defaultVal = 0) {
+  if (Array.isArray(val) && val.length >= 2) {
+    return {
+      vec: { x: roundNum(val[0]), y: roundNum(val[1]), z: roundNum(val[2] ?? defaultVal) },
+      shape: val.length >= 3 ? 'arr3' : 'arr2',
+    };
+  }
+  if (val && typeof val === 'object' && ('x' in val || 'y' in val)) {
+    const hasZ = 'z' in val;
+    return {
+      vec: { x: roundNum(val.x ?? 0), y: roundNum(val.y ?? 0), z: roundNum(hasZ ? val.z : defaultVal) },
+      shape: hasZ ? 'obj3' : 'obj2',
+    };
+  }
+  return null;
+}
+
+function writeVec3Like(orig, vec, shape) {
+  const x = roundNum(vec.x);
+  const y = roundNum(vec.y);
+  const z = roundNum(vec.z);
+  if (shape === 'arr3') return [x, y, z];
+  if (shape === 'arr2') return z !== 0 ? [x, y, z] : [x, y];
+  if (shape === 'obj2') return z !== 0 ? { ...(orig || {}), x, y, z } : { ...(orig || {}), x, y };
+  return { ...(orig || {}), x, y, z };
+}
+
+function extractElementFromObj(obj, filePath, jsonPointer, index) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+
+  // Detect position
+  let position = null;
+  let posField = null;
+  let posShape = 'obj3';
+  let is2D = false;
+
+  const posKeys = ['position', 'pos', 'translation', 'location'];
+  for (const k of posKeys) {
+    if (obj[k] !== undefined) {
+      const parsed = readVec3Like(obj[k], 0);
+      if (parsed) {
+        position = parsed.vec;
+        posField = k;
+        posShape = parsed.shape;
+        is2D = parsed.shape === 'obj2' || parsed.shape === 'arr2';
+        break;
+      }
+    }
+  }
+  if (!position && obj.transform && typeof obj.transform === 'object') {
+    for (const k of ['position', 'pos', 'translation']) {
+      if (obj.transform[k] !== undefined) {
+        const parsed = readVec3Like(obj.transform[k], 0);
+        if (parsed) {
+          position = parsed.vec;
+          posField = `transform.${k}`;
+          posShape = parsed.shape;
+          is2D = parsed.shape === 'obj2' || parsed.shape === 'arr2';
+          break;
+        }
+      }
+    }
+  }
+  if (!position && typeof obj.x === 'number' && typeof obj.y === 'number') {
+    const hasZ = typeof obj.z === 'number';
+    position = { x: roundNum(obj.x), y: roundNum(obj.y), z: roundNum(hasZ ? obj.z : 0) };
+    posField = '__flat__';
+    posShape = hasZ ? 'flat3' : 'flat2';
+    is2D = !hasZ;
+  }
+
+  if (!position) return null;
+
+  // Detect rotation
+  let rotation = { x: 0, y: 0, z: 0 };
+  let rotField = null;
+  let rotShape = 'obj3';
+  const rotSource = obj.rotation !== undefined ? ['rotation', obj.rotation]
+    : obj.rot !== undefined ? ['rot', obj.rot]
+    : obj.transform?.rotation !== undefined ? ['transform.rotation', obj.transform.rotation]
+    : null;
+  if (rotSource) {
+    const [rk, rv] = rotSource;
+    if (typeof rv === 'number') {
+      rotation = { x: 0, y: 0, z: roundNum(rv) };
+      rotField = rk;
+      rotShape = 'scalar';
+    } else {
+      const parsed = readVec3Like(rv, 0);
+      if (parsed) {
+        rotation = parsed.vec;
+        rotField = rk;
+        rotShape = parsed.shape;
+      }
+    }
+  }
+
+  // Detect scale
+  let scale = { x: 1, y: 1, z: 1 };
+  let scaleField = null;
+  let scaleShape = 'obj3';
+  const scaleSource = obj.scale !== undefined ? ['scale', obj.scale]
+    : obj.transform?.scale !== undefined ? ['transform.scale', obj.transform.scale]
+    : null;
+  if (scaleSource) {
+    const [sk, sv] = scaleSource;
+    if (typeof sv === 'number') {
+      scale = { x: roundNum(sv), y: roundNum(sv), z: roundNum(sv) };
+      scaleField = sk;
+      scaleShape = 'scalar';
+    } else {
+      const parsed = readVec3Like(sv, 1);
+      if (parsed) {
+        scale = parsed.vec;
+        scaleField = sk;
+        scaleShape = parsed.shape;
+      }
+    }
+  }
+
+  // Editable primitive properties
+  const skipPropKeys = new Set(['position', 'pos', 'translation', 'location', 'rotation', 'rot', 'scale', 'transform', 'x', 'y', 'z']);
+  const props = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (skipPropKeys.has(k)) continue;
+    if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      props[k] = v;
+    }
+  }
+
+  const name = String(obj.name || obj.id || obj.label || obj.type || `Element ${index}`);
+  const type = String(obj.type || obj.kind || obj.category || (is2D ? '2D Object' : '3D Object'));
+
+  return {
+    id: `json:${filePath}:${jsonPointer.join('/')}`,
+    sourceType: 'json-element',
+    filePath,
+    jsonPointer,
+    name,
+    type,
+    is2D,
+    visible: obj.visible !== false,
+    position,
+    rotation,
+    scale,
+    meta: { posField, posShape, rotField, rotShape, scaleField, scaleShape },
+    properties: props,
+  };
+}
+
+function eulerDegToQuat(rxDeg, ryDeg, rzDeg) {
+  const rx = (Number(rxDeg) || 0) * Math.PI / 360;
+  const ry = (Number(ryDeg) || 0) * Math.PI / 360;
+  const rz = (Number(rzDeg) || 0) * Math.PI / 360;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+  return [
+    sx * cy * cz + cx * sy * sz,
+    cx * sy * cz - sx * cy * sz,
+    cx * cy * sz + sx * sy * cz,
+    cx * cy * cz - sx * sy * sz,
+  ];
+}
+
+function readSceneManifest() {
+  const manifestPath = path.join(path.resolve(activeProjectPath), 'pillowfort.scene.json');
+  if (!fileExists(manifestPath)) return { version: 1, objects: {} };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      return { version: 1, objects: parsed.objects && typeof parsed.objects === 'object' ? parsed.objects : {} };
+    }
+  } catch {
+    // ignore corrupt manifest
+  }
+  return { version: 1, objects: {} };
+}
+
+function discoverSceneData() {
+  const root = path.resolve(activeProjectPath);
+  const manifest = readSceneManifest();
+  const jsonElements = [];
+  const sceneFiles = [];
+
+  function walkJson(dir, depth) {
+    if (depth > 5 || jsonElements.length > 400) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (shouldSkipBrowserEntry(ent.name, false)) continue;
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walkJson(abs, depth + 1);
+      } else if (ent.isFile() && ent.name.toLowerCase().endsWith('.json')) {
+        if (SKIP_SCENE_JSON_NAMES.has(ent.name.toLowerCase())) continue;
+        let st;
+        try { st = fs.statSync(abs); } catch { continue; }
+        if (st.size > 2 * 1024 * 1024) continue;
+        let data;
+        try { data = JSON.parse(fs.readFileSync(abs, 'utf8')); } catch { continue; }
+        const rel = toPosix(path.relative(root, abs));
+        let foundInFile = 0;
+
+        const scanNode = (val, ptr, nodeDepth) => {
+          if (nodeDepth > 4 || jsonElements.length > 400) return;
+          if (Array.isArray(val)) {
+            for (let i = 0; i < val.length; i++) {
+              const el = extractElementFromObj(val[i], rel, [...ptr, i], i);
+              if (el) {
+                jsonElements.push(el);
+                foundInFile++;
+              } else if (val[i] && typeof val[i] === 'object') {
+                scanNode(val[i], [...ptr, i], nodeDepth + 1);
+              }
+            }
+          } else if (val && typeof val === 'object') {
+            for (const [k, v] of Object.entries(val)) {
+              if (Array.isArray(v) || (v && typeof v === 'object' && !['position', 'pos', 'rotation', 'rot', 'scale', 'transform'].includes(k))) {
+                const el = !Array.isArray(v) ? extractElementFromObj(v, rel, [...ptr, k], 0) : null;
+                if (el) {
+                  jsonElements.push(el);
+                  foundInFile++;
+                } else {
+                  scanNode(v, [...ptr, k], nodeDepth + 1);
+                }
+              }
+            }
+          }
+        };
+
+        scanNode(data, [], 0);
+        if (foundInFile > 0) {
+          sceneFiles.push({ path: rel, count: foundInFile });
+        }
+      }
+    }
+  }
+
+  walkJson(root, 0);
+  return { manifest, sceneFiles, jsonElements };
+}
+
+function getNestedRef(rootObj, pathArr) {
+  let cur = rootObj;
+  for (const key of pathArr) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[key];
+  }
+  return cur;
+}
+
+function setNestedField(obj, dottedKey, value) {
+  const parts = dottedKey.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function getNestedField(obj, dottedKey) {
+  const parts = dottedKey.split('.');
+  let cur = obj;
+  for (const k of parts) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[k];
+  }
+  return cur;
+}
+
+function saveSceneElement(payload) {
+  const { sourceType } = payload || {};
+
+  if (sourceType === 'json-element') {
+    const target = resolveSafeProjectPath(payload.filePath);
+    if (!fileExists(target)) throw new Error(`File not found: ${payload.filePath}`);
+    const data = JSON.parse(fs.readFileSync(target, 'utf8'));
+    const elObj = getNestedRef(data, payload.jsonPointer || []);
+    if (!elObj || typeof elObj !== 'object') throw new Error('Element pointer no longer exists in JSON file');
+
+    const meta = payload.meta || {};
+    if (payload.name !== undefined && 'name' in elObj) elObj.name = payload.name;
+    if (payload.visible !== undefined && ('visible' in elObj || payload.visible === false)) {
+      elObj.visible = Boolean(payload.visible);
+    }
+
+    if (payload.position) {
+      if (meta.posField === '__flat__' || (!meta.posField && typeof elObj.x === 'number' && typeof elObj.y === 'number')) {
+        elObj.x = roundNum(payload.position.x);
+        elObj.y = roundNum(payload.position.y);
+        if (meta.posShape === 'flat3' || 'z' in elObj || Number(payload.position.z) !== 0) {
+          elObj.z = roundNum(payload.position.z);
+        }
+      } else {
+        const pf = meta.posField || 'position';
+        const orig = getNestedField(elObj, pf);
+        setNestedField(elObj, pf, writeVec3Like(orig, payload.position, meta.posShape || 'obj3'));
+      }
+    }
+
+    if (payload.rotation) {
+      const rf = meta.rotField || 'rotation';
+      const orig = getNestedField(elObj, rf);
+      if (meta.rotShape === 'scalar') {
+        setNestedField(elObj, rf, roundNum(payload.rotation.z));
+      } else if (orig !== undefined || Number(payload.rotation.x) || Number(payload.rotation.y) || Number(payload.rotation.z)) {
+        setNestedField(elObj, rf, writeVec3Like(orig, payload.rotation, meta.rotShape || 'obj3'));
+      }
+    }
+
+    if (payload.scale) {
+      const sf = meta.scaleField || 'scale';
+      const orig = getNestedField(elObj, sf);
+      if (meta.scaleShape === 'scalar') {
+        setNestedField(elObj, sf, roundNum(payload.scale.x));
+      } else if (orig !== undefined || Number(payload.scale.x) !== 1 || Number(payload.scale.y) !== 1 || Number(payload.scale.z) !== 1) {
+        setNestedField(elObj, sf, writeVec3Like(orig, payload.scale, meta.scaleShape || 'obj3'));
+      }
+    }
+
+    if (payload.properties && typeof payload.properties === 'object') {
+      for (const [k, v] of Object.entries(payload.properties)) {
+        elObj[k] = v;
+      }
+    }
+
+    fs.writeFileSync(target, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    emitLog('success', `Saved element "${payload.name || ''}" → ${payload.filePath}`, 'editor');
+    return { ok: true, savedTo: payload.filePath };
+  }
+
+  if (sourceType === 'gltf-node') {
+    const target = resolveSafeProjectPath(payload.filePath);
+    if (!fileExists(target)) throw new Error(`glTF file not found: ${payload.filePath}`);
+    const gltf = JSON.parse(fs.readFileSync(target, 'utf8'));
+    const node = gltf.nodes?.[payload.nodeIndex];
+    if (!node) throw new Error(`Node index ${payload.nodeIndex} not found in ${payload.filePath}`);
+
+    if (payload.name !== undefined) node.name = String(payload.name);
+    if (payload.position) {
+      node.translation = [roundNum(payload.position.x), roundNum(payload.position.y), roundNum(payload.position.z)];
+    }
+    if (payload.rotation) {
+      node.rotation = eulerDegToQuat(payload.rotation.x, payload.rotation.y, payload.rotation.z).map((n) => roundNum(n, 5));
+    }
+    if (payload.scale) {
+      node.scale = [roundNum(payload.scale.x), roundNum(payload.scale.y), roundNum(payload.scale.z)];
+    }
+    // Remove matrix if TRS was written directly
+    if (node.matrix && (payload.position || payload.rotation || payload.scale)) {
+      delete node.matrix;
+    }
+    fs.writeFileSync(target, JSON.stringify(gltf, null, 2) + '\n', 'utf8');
+    emitLog('success', `Saved glTF node "${node.name || payload.nodeIndex}" → ${payload.filePath}`, 'editor');
+    return { ok: true, savedTo: payload.filePath };
+  }
+
+  if (sourceType === 'scene-manifest') {
+    const manifestPath = path.join(path.resolve(activeProjectPath), 'pillowfort.scene.json');
+    const manifest = readSceneManifest();
+    const key = String(payload.key || payload.filePath || '').trim();
+    if (!key) throw new Error('Object key is required');
+    manifest.objects[key] = {
+      name: payload.name ?? key.split('/').pop(),
+      visible: payload.visible !== false,
+      position: {
+        x: roundNum(payload.position?.x ?? 0),
+        y: roundNum(payload.position?.y ?? 0),
+        z: roundNum(payload.position?.z ?? 0),
+      },
+      rotation: {
+        x: roundNum(payload.rotation?.x ?? 0),
+        y: roundNum(payload.rotation?.y ?? 0),
+        z: roundNum(payload.rotation?.z ?? 0),
+      },
+      scale: {
+        x: roundNum(payload.scale?.x ?? 1),
+        y: roundNum(payload.scale?.y ?? 1),
+        z: roundNum(payload.scale?.z ?? 1),
+      },
+      ...(payload.properties && typeof payload.properties === 'object' ? { properties: payload.properties } : {}),
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    emitLog('success', `Saved transform for "${manifest.objects[key].name}" → pillowfort.scene.json`, 'editor');
+    return { ok: true, savedTo: 'pillowfort.scene.json', entry: manifest.objects[key] };
+  }
+
+  throw new Error(`Unknown sourceType: ${sourceType}`);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
@@ -1145,6 +1861,31 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/api/code/functions') {
+      const rel = reqUrl.searchParams.get('path') || '';
+      if (!rel) return sendJson(res, 400, { error: 'path is required' });
+      const target = resolveSafeProjectPath(rel);
+      if (!fileExists(target) || isDir(target)) return sendJson(res, 404, { error: 'File not found' });
+      if (!isEditableTextFile(path.basename(target))) {
+        return sendJson(res, 415, { error: 'Not a readable code file' });
+      }
+      const source = fs.readFileSync(target, 'utf8');
+      const functions = parseFunctionsFromCode(source);
+      sendJson(res, 200, { path: rel, functions });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/scene/discover') {
+      sendJson(res, 200, discoverSceneData());
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/scene/save-element') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, saveSceneElement(body));
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/files/tree') {
       const showHidden = reqUrl.searchParams.get('showHidden') === '1';
       sendJson(res, 200, buildProjectTree(showHidden));
@@ -1156,7 +1897,8 @@ const server = http.createServer(async (req, res) => {
       const category = reqUrl.searchParams.get('category') || 'all';
       const q = reqUrl.searchParams.get('q') || '';
       const showHidden = reqUrl.searchParams.get('showHidden') === '1';
-      sendJson(res, 200, listProjectFiles({ dir, category, q, showHidden }));
+      const flat = reqUrl.searchParams.get('flat') === '1';
+      sendJson(res, 200, listProjectFiles({ dir, category, q, showHidden, flat }));
       return;
     }
 
@@ -1286,6 +2028,38 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/project/build') {
+      if (isBuilding) return sendJson(res, 409, { error: 'Another build is already running' });
+      const info = inspectProject(activeProjectPath);
+      if (!info.hasBuildScript) {
+        return sendJson(res, 400, { error: 'No "build" script found in package.json' });
+      }
+      const nodeDir = path.dirname(process.execPath);
+      const npmBin = await findExecutable(IS_WIN ? 'npm.cmd' : 'npm', [path.join(nodeDir, IS_WIN ? 'npm.cmd' : 'npm')]);
+      if (!npmBin) {
+        return sendJson(res, 500, { error: 'npm not found in PATH' });
+      }
+      isBuilding = true;
+      activeBuildCancelled = false;
+      broadcastEvent('buildStatus', { running: true, phase: 'web build' });
+      try {
+        emitLog('info', 'Running npm run build before Play...', 'editor');
+        await runCommandStep('Web Build', npmBin, ['run', 'build'], activeProjectPath, buildChildEnv());
+        const refreshed = inspectProject(activeProjectPath);
+        emitLog('success', `Web build complete! Entry: ${refreshed.entryHtml || 'index.html'}`, 'editor');
+        sendJson(res, 200, { ok: true, entryHtml: refreshed.entryHtml, project: refreshed });
+      } catch (err) {
+        emitLog('error', `Web build failed: ${err.message}`, 'editor');
+        sendJson(res, 500, { error: err.message });
+      } finally {
+        isBuilding = false;
+        activeBuildProcess = null;
+        activeBuildCancelled = false;
+        broadcastEvent('buildStatus', { running: false, phase: 'idle' });
+      }
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/project/load') {
       const body = await readJsonBody(req);
       const nextPath = (body.projectPath || '').trim();
@@ -1345,7 +2119,8 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: `Unknown route: ${pathname}` });
   } catch (err) {
-    sendJson(res, 500, { error: err.message || 'Internal server error' });
+    const status = String(err.message || '').startsWith('Access denied') ? 403 : 500;
+    sendJson(res, status, { error: err.message || 'Internal server error' });
   }
 });
 
