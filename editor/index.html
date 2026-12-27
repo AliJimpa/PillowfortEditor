@@ -57,8 +57,9 @@
         <section class="view-pane active" id="view-scene">
           <div class="sub-toolbar">
             <div class="sub-group">
-              <button class="btn-flat active" id="btn-scene-mode-assets" type="button" title="Show all 3D models from project">Assets 3D</button>
-              <button class="btn-flat" id="btn-scene-mode-live" type="button" title="Show live project scene (index.html)">Live Scene</button>
+              <select id="scene-asset-select" title="Select 3D asset or scene data file" style="max-width:210px; height:20px;">
+                <option value="">— No scene assets —</option>
+              </select>
               <div class="tb-divider" style="height:14px;"></div>
               <select id="scene-shading" title="Shading mode">
                 <option value="shaded">Shaded</option>
@@ -97,7 +98,6 @@
 
             <div class="scene-canvas-wrap">
               <canvas id="scene-canvas" tabindex="0"></canvas>
-              <iframe id="scene-live-frame" allow="autoplay; fullscreen; gamepad"></iframe>
               <div class="scene-empty-toast" id="scene-status">Load a project to display its 3D assets & scene</div>
               <div class="scene-gizmo-wrap">
                 <canvas id="scene-gizmo" width="86" height="86" title="Click axis to snap view / center to reset"></canvas>
@@ -201,7 +201,7 @@
               <div class="kv"><div class="kv-k">Uptime</div><div class="kv-v" id="rt-uptime">—</div></div>
             </div>
             <div class="kv-grid" id="player-status-grid">
-              <div class="mono-small" style="grid-column:span 2;">Press <strong>Play</strong> or open <strong>Live Scene</strong> to monitor runtime player status.</div>
+              <div class="mono-small" style="grid-column:span 2;">Press <strong>Play</strong> to monitor runtime player status.</div>
             </div>
           </div>
         </div>

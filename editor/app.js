@@ -45,9 +45,7 @@ const els = {
   stageEntry: document.getElementById('stage-entry-badge'),
 
   sceneCanvas: document.getElementById('scene-canvas'),
-  sceneLiveFrame: document.getElementById('scene-live-frame'),
-  sceneModeAssets: document.getElementById('btn-scene-mode-assets'),
-  sceneModeLive: document.getElementById('btn-scene-mode-live'),
+  sceneAssetSelect: document.getElementById('scene-asset-select'),
   sceneGizmo: document.getElementById('scene-gizmo'),
   sceneHud: document.getElementById('scene-hud'),
   sceneStatus: document.getElementById('scene-status'),
@@ -116,9 +114,9 @@ let isPlaying = false;
 let lastArtifactPath = null;
 let logFilter = 'all';
 let activeView = 'scene';
-let sceneMode = 'assets'; // 'assets' | 'live'
 let tsLiveEnabled = false;
 let sceneManifest = { version: 1, objects: {} };
+let sceneFiles = [];
 let sceneJsonElements = [];
 let sceneLiveObjects = [];
 let selectedHierId = null;
@@ -329,38 +327,78 @@ function switchView(name) {
   activeView = name;
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   document.querySelectorAll('.view-pane').forEach((p) => p.classList.toggle('active', p.id === `view-${name}`));
-  sceneViewer.setActive(name === 'scene' && sceneMode === 'assets');
+  sceneViewer.setActive(name === 'scene');
 }
 
-function setSceneMode(mode) {
-  sceneMode = mode;
-  els.sceneModeAssets.classList.toggle('active', mode === 'assets');
-  els.sceneModeLive.classList.toggle('active', mode === 'live');
-  if (mode === 'live') {
-    sceneViewer.setActive(false);
-    if (currentProject?.entryHtml) {
-      els.sceneLiveFrame.src = `/preview/${currentProject.entryHtml}?scenePreview=1&t=${Date.now()}`;
-      els.sceneLiveFrame.classList.add('active');
-      els.sceneStatus.textContent = `Live Scene: ${currentProject.entryHtml}`;
-    } else {
-      els.sceneLiveFrame.classList.remove('active');
-      els.sceneLiveFrame.src = 'about:blank';
-      els.sceneStatus.textContent = 'No index.html found for Live Scene.';
-    }
+function populateSceneAssetSelect(models = [], jsonFiles = []) {
+  const sel = els.sceneAssetSelect;
+  const prev = sel.value;
+  sel.innerHTML = '';
+
+  const supportedModels = (models || []).filter((m) => m.ext === '.glb' || m.ext === '.gltf' || m.ext === '.obj');
+  if (supportedModels.length > 0) {
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all-models';
+    allOpt.textContent = `All 3D Models (${supportedModels.length})`;
+    sel.appendChild(allOpt);
+  }
+
+  for (const m of supportedModels) {
+    const opt = document.createElement('option');
+    opt.value = `model:${m.path}`;
+    opt.textContent = `◇ ${m.name}`;
+    opt.title = m.path;
+    sel.appendChild(opt);
+  }
+
+  for (const f of jsonFiles || []) {
+    const opt = document.createElement('option');
+    opt.value = `json:${f.path}`;
+    opt.textContent = `◆ ${f.path} (${f.count})`;
+    opt.title = f.path;
+    sel.appendChild(opt);
+  }
+
+  if (sel.options.length === 0) {
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = '— No scene assets —';
+    sel.appendChild(emptyOpt);
+    sel.disabled = true;
+    return;
+  }
+
+  sel.disabled = false;
+  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
   } else {
-    els.sceneLiveFrame.classList.remove('active');
-    els.sceneLiveFrame.src = 'about:blank';
-    sceneViewer.setActive(activeView === 'scene');
-    if (sceneViewer.meshes.length > 0) {
-      els.sceneStatus.textContent = `${sceneViewer.meshes.length} model(s) loaded · ${sceneViewer.totalTriangles.toLocaleString()} tris`;
-    } else {
-      els.sceneStatus.textContent = 'Reference Cube (no .glb / .gltf / .obj models in project)';
-    }
+    sel.value = sel.options[0].value;
   }
 }
 
-els.sceneModeAssets.addEventListener('click', () => setSceneMode('assets'));
-els.sceneModeLive.addEventListener('click', () => setSceneMode('live'));
+els.sceneAssetSelect.addEventListener('change', async () => {
+  const val = els.sceneAssetSelect.value;
+  if (!val) return;
+  const models = fmTreeData?.models || [];
+  if (val === 'all-models') {
+    const count = await sceneViewer.loadAllModels(models, sceneManifest);
+    renderHierarchy(models);
+    addLog('editor', 'info', `Scene View loaded ${count} 3D model(s).`);
+  } else if (val.startsWith('model:')) {
+    const relPath = val.slice('model:'.length);
+    await loadModelIntoScene(relPath, null, { solo: true });
+    renderHierarchy(models);
+  } else if (val.startsWith('json:')) {
+    const filePath = val.slice('json:'.length);
+    const first = sceneJsonElements.find((e) => e.filePath === filePath);
+    if (first) {
+      selectedHierId = first.id;
+      renderHierarchy(models);
+      renderElementInspector(first);
+      addLog('editor', 'info', `Selected scene data file: ${filePath} (${sceneJsonElements.filter((e) => e.filePath === filePath).length} element(s))`);
+    }
+  }
+});
 
 function switchTab(name) {
   document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
@@ -428,8 +466,10 @@ els.btnLoadAllModels.addEventListener('click', async () => {
   if (!models.length) return addLog('editor', 'warn', 'No 3D models found in project.');
   try {
     switchView('scene');
-    setSceneMode('assets');
     const count = await sceneViewer.loadAllModels(models, sceneManifest);
+    if (Array.from(els.sceneAssetSelect.options).some((o) => o.value === 'all-models')) {
+      els.sceneAssetSelect.value = 'all-models';
+    }
     renderHierarchy(models);
     addLog('editor', 'info', `Loaded ${count} 3D model(s) into Scene View.`);
   } catch (err) {
@@ -449,6 +489,7 @@ async function discoverSceneData() {
     if (!res.ok) return;
     const data = await res.json();
     sceneManifest = data.manifest || { version: 1, objects: {} };
+    sceneFiles = data.sceneFiles || [];
     sceneJsonElements = data.jsonElements || [];
     const manifestCount = Object.keys(sceneManifest.objects || {}).length;
     addLog('editor', 'info', `Scene scan complete: ${sceneJsonElements.length} JSON element(s), ${manifestCount} saved manifest object(s).`);
@@ -593,8 +634,7 @@ function renderElementInspector(el) {
         scale: draft.scale,
       });
     } else if (el.sourceType === 'live-object') {
-      const targetFrame = sceneMode === 'live' ? els.sceneLiveFrame : els.iframe;
-      targetFrame.contentWindow?.postMessage({
+      els.iframe.contentWindow?.postMessage({
         type: 'editor:setSceneObject',
         id: el.liveId,
         name: draft.name,
@@ -749,7 +789,6 @@ function renderElementInspector(el) {
     focusBtn.textContent = 'Focus in Scene';
     focusBtn.addEventListener('click', () => {
       switchView('scene');
-      setSceneMode('assets');
       sceneViewer.focusModelByPath(el.filePath);
     });
     const soloBtn = document.createElement('button');
@@ -891,7 +930,6 @@ function renderHierarchy(models) {
 
 async function loadModelIntoScene(relPath, rowEl = null, { solo = false } = {}) {
   switchView('scene');
-  setSceneMode('assets');
   try {
     let meshInfo = !solo ? sceneViewer.focusModelByPath(relPath) : null;
     if (!meshInfo) {
@@ -1604,20 +1642,20 @@ async function loadProject(pathToLoad) {
     await discoverSceneData();
     await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles()]);
 
-    // Automatically populate Scene View with all project 3D models (restoring saved manifest transforms!)
+    // Always show 3D Scene View and populate the scene asset combobox
     const models = fmTreeData?.models || [];
+    populateSceneAssetSelect(models, sceneFiles);
     const supportedModels = models.filter((m) => m.ext === '.glb' || m.ext === '.gltf' || m.ext === '.obj');
     if (supportedModels.length > 0) {
-      setSceneMode('assets');
       els.sceneStatus.textContent = `Loading ${supportedModels.length} 3D model(s)…`;
       const loadedCount = await sceneViewer.loadAllModels(supportedModels, sceneManifest);
       renderHierarchy(models);
       addLog('editor', 'info', `Scene View auto-loaded ${loadedCount} / ${supportedModels.length} project 3D model(s).`);
-    } else if (data.entryHtml) {
-      setSceneMode('live');
-      addLog('editor', 'info', `No 3D model files found — showing Live Scene (${data.entryHtml}).`);
+    } else if (sceneJsonElements.length > 0) {
+      els.sceneStatus.textContent = `${sceneJsonElements.length} scene data element(s) available in Hierarchy.`;
+      addLog('editor', 'info', `No 3D model files — loaded ${sceneJsonElements.length} scene JSON element(s).`);
     } else {
-      setSceneMode('assets');
+      els.sceneStatus.textContent = 'Reference Cube (no .glb / .gltf / .obj / scene JSON in project)';
     }
   } catch (err) {
     addLog('editor', 'error', err.message);
@@ -1915,7 +1953,6 @@ function parseFnArgsInput(raw) {
 
 function getActiveRuntimeFrame() {
   if (isPlaying && els.iframe.classList.contains('running')) return els.iframe;
-  if (sceneMode === 'live' && els.sceneLiveFrame.classList.contains('active')) return els.sceneLiveFrame;
   return null;
 }
 
@@ -2018,7 +2055,7 @@ window.addEventListener('message', (e) => {
     if (d.hasGameHandle) {
       els.handleBadge.className = 'badge ok';
       els.handleBadge.textContent = d.source || 'Connected';
-    } else if (isPlaying || (sceneMode === 'live' && els.sceneLiveFrame.classList.contains('active'))) {
+    } else if (isPlaying) {
       els.handleBadge.className = 'badge info';
       els.handleBadge.textContent = 'Running';
     }
@@ -2037,11 +2074,9 @@ window.addEventListener('message', (e) => {
   }
 });
 
-// Poll live scene objects when Live Scene or Game iframe is active
+// Poll live scene objects when Game iframe is running
 setInterval(() => {
-  if (sceneMode === 'live' && activeView === 'scene' && els.sceneLiveFrame.classList.contains('active')) {
-    els.sceneLiveFrame.contentWindow?.postMessage({ type: 'editor:getScene' }, '*');
-  } else if (isPlaying && activeView === 'game') {
+  if (isPlaying && activeView === 'game') {
     els.iframe.contentWindow?.postMessage({ type: 'editor:getScene' }, '*');
   }
 }, 1500);
