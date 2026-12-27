@@ -9,7 +9,6 @@ const els = {
   btnBrowse: document.getElementById('btn-browse'),
   btnLoad: document.getElementById('btn-load'),
   btnPlay: document.getElementById('btn-play'),
-  btnBuildPlay: document.getElementById('btn-build-play'),
   btnIdlePlay: document.getElementById('btn-idle-play'),
   btnReload: document.getElementById('btn-reload'),
   btnStop: document.getElementById('btn-stop'),
@@ -1532,7 +1531,6 @@ async function loadProject(pathToLoad) {
     els.appName.value = data.name;
     els.appId.value = data.defaultAppId;
     els.optNpmBuild.checked = Boolean(data.hasBuildScript);
-    els.btnBuildPlay.disabled = !data.hasBuildScript;
 
     document.getElementById('pj-files').textContent = data.stats.files;
     document.getElementById('pj-size').textContent = formatBytes(data.stats.totalBytes);
@@ -1652,13 +1650,10 @@ async function checkToolchain() {
   }
 }
 
-function startPreview({ skipBuildTip = false } = {}) {
+function startPreview() {
   if (!currentProject || !currentProject.entryHtml) {
     addLog('editor', 'warn', 'Load a folder with index.html before pressing Play.');
     return;
-  }
-  if (!skipBuildTip && currentProject.hasBuildScript) {
-    addLog('editor', 'info', 'Tip: If you edited TypeScript (.ts) files, click "Build & Play" so your latest changes and console logs are compiled.');
   }
   isPlaying = true;
   switchView('game');
@@ -1672,34 +1667,6 @@ function startPreview({ skipBuildTip = false } = {}) {
   els.handleBadge.className = 'badge info';
   els.handleBadge.textContent = 'Running';
   addLog('editor', 'info', `Playing /preview/${entry}`);
-}
-
-async function buildAndPlay() {
-  if (!currentProject) {
-    addLog('editor', 'warn', 'Load a project folder first.');
-    return;
-  }
-  if (!currentProject.hasBuildScript) {
-    startPreview({ skipBuildTip: true });
-    return;
-  }
-  els.btnBuildPlay.disabled = true;
-  switchBottom('console');
-  try {
-    const res = await fetch('/api/project/build', { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Build failed');
-    if (data.project) {
-      currentProject = data.project;
-      els.stageEntry.textContent = currentProject.entryHtml || 'No index.html';
-      els.stageEntry.className = currentProject.entryHtml ? 'badge ok' : 'badge bad';
-    }
-    startPreview({ skipBuildTip: true });
-  } catch (err) {
-    addLog('editor', 'error', `Build & Play failed: ${err.message}`);
-  } finally {
-    els.btnBuildPlay.disabled = !currentProject?.hasBuildScript;
-  }
 }
 
 function stopPreview() {
@@ -1786,7 +1753,6 @@ els.projectPath.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') loadProject();
 });
 els.btnPlay.addEventListener('click', () => startPreview());
-els.btnBuildPlay.addEventListener('click', buildAndPlay);
 els.btnIdlePlay.addEventListener('click', () => startPreview());
 els.btnReload.addEventListener('click', () => startPreview());
 els.btnStop.addEventListener('click', stopPreview);

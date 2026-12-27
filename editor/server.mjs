@@ -733,7 +733,22 @@ function injectPreviewBridge(html) {
         }
         try { return String(a); } catch (_) { return '[value]'; }
       }).join(' ');
-      parent.postMessage({ type: 'editor:console', level: level, message: msg }, '*');
+
+      if (window.parent && window.parent !== window) {
+        parent.postMessage({ type: 'editor:console', level: level, message: msg }, '*');
+      } else {
+        const payload = JSON.stringify({ source: 'game', level: level, message: msg });
+        if (typeof fetch === 'function') {
+          fetch('/api/log', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true,
+          }).catch(function () {});
+        } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          navigator.sendBeacon('/api/log', new Blob([payload], { type: 'application/json' }));
+        }
+      }
     } catch (_) {}
   }
   ['log', 'info', 'warn', 'error'].forEach(function (lvl) {
@@ -2071,6 +2086,59 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/log' && req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+      });
+      res.end();
+      return;
+    }
+
+    if (pathname === '/api/log' && req.method === 'POST') {
+      let raw = '';
+      let tooLarge = false;
+      req.on('data', (chunk) => {
+        raw += chunk;
+        if (raw.length > 64 * 1024) {
+          tooLarge = true;
+          req.destroy();
+        }
+      });
+      req.on('end', () => {
+        const cors = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store',
+        };
+        if (tooLarge) {
+          res.writeHead(413, cors);
+          res.end(JSON.stringify({ error: 'Log payload too large (max 64 KB)' }));
+          return;
+        }
+        let body;
+        try {
+          body = raw.trim() ? JSON.parse(raw) : {};
+        } catch {
+          res.writeHead(400, cors);
+          res.end(JSON.stringify({ error: 'Invalid JSON body' }));
+          return;
+        }
+        const validLevels = new Set(['log', 'info', 'warn', 'error', 'success']);
+        const validSources = new Set(['game', 'editor', 'build']);
+        const level = validLevels.has(body.level) ? body.level : 'log';
+        const source = validSources.has(body.source) ? body.source : 'game';
+        const tag = body.tag ? `[${String(body.tag).slice(0, 32)}] ` : '';
+        const stack = body.stack ? `\n${String(body.stack).slice(0, 4000)}` : '';
+        const message = `${tag}${String(body.message ?? '')}${stack}`.slice(0, 16000);
+        emitLog(level, message, source);
+        res.writeHead(200, cors);
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/build/events') {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2133,12 +2201,16 @@ function startServer(port) {
       process.exit(1);
     }
   });
-  server.listen(port, '127.0.0.1', () => {
+  const bindHost = process.argv.includes('--lan') ? '0.0.0.0' : '127.0.0.1';
+  server.listen(port, bindHost, () => {
     const url = `http://127.0.0.1:${port}`;
     console.log('');
     console.log('==============================================');
     console.log('  Local Web Game Editor (Play + Android Build)');
     console.log(`  URL:     ${url}`);
+    if (bindHost === '0.0.0.0') {
+      console.log(`  LAN:     Enabled (listening on all interfaces, port ${port})`);
+    }
     console.log(`  Project: ${activeProjectPath}`);
     console.log('==============================================');
     console.log('Press Ctrl+C to stop.');
