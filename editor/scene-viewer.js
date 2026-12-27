@@ -1228,8 +1228,8 @@ export class SceneViewer {
     if (this.showGrid) drawLines(this.gridBuf, this.gridCount);
     if (this.showAxes) drawLines(this.axesBuf, this.axesCount);
 
-    // Draw meshes (or default reference cube when empty)
-    const list = this.meshes.length > 0 ? this.meshes : [this.defaultCube];
+    // Draw loaded meshes only (keep scene clean/empty when no models are loaded)
+    const list = this.meshes;
     gl.useProgram(this.meshProg);
     gl.uniformMatrix4fv(this.meshLoc.uVP, false, vp);
     gl.enableVertexAttribArray(this.meshLoc.aPos);

@@ -85,6 +85,10 @@ const els = {
   btnUiHighlight: document.getElementById('btn-ui-highlight'),
   btnUiReload: document.getElementById('btn-ui-reload'),
   btnUiSave: document.getElementById('btn-ui-save'),
+  btnUiAddDiv: document.getElementById('btn-ui-add-div'),
+  btnUiAddText: document.getElementById('btn-ui-add-text'),
+  btnUiAddBtn: document.getElementById('btn-ui-add-btn'),
+  btnUiAddImg: document.getElementById('btn-ui-add-img'),
 
   inspectorContent: document.getElementById('inspector-content'),
 
@@ -160,7 +164,7 @@ const sceneViewer = new SceneViewer(
   els.sceneHud,
   ({ modelCount, triangles, selected }) => {
     if (modelCount === 0) {
-      els.sceneStatus.textContent = 'Reference Cube (select a .glb / .obj model to preview)';
+      els.sceneStatus.textContent = 'Empty scene (no 3D models loaded)';
     } else if (selected && modelCount === 1) {
       els.sceneStatus.textContent = `${selected.name} · ${triangles.toLocaleString()} tris`;
     } else {
@@ -977,33 +981,70 @@ async function loadModelIntoScene(relPath, rowEl = null, { solo = false } = {}) 
 // UI Visual Editor (HTML / CSS)
 // ============================================================
 let uiFilesAll = []; // [{ path, name, category }]
+let uiProjectImages = []; // [{ path, name }]
 let uiActiveHtmlPath = null;
 let uiHasDoctype = true;
 let uiSourceDoc = null;
 let uiElementsList = []; // [{ idx, el, depth, label }]
 let uiSelectedIdx = null;
+let uiHoverIdx = null;
 let uiHighlightEnabled = true;
 let uiDirty = false;
 
 const UI_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'NOSCRIPT', 'TEMPLATE']);
+const UI_ENUM_STYLES = {
+  position: ['', 'static', 'relative', 'absolute', 'fixed', 'sticky'],
+  display: ['', 'block', 'inline-block', 'flex', 'inline-flex', 'grid', 'none'],
+  'text-align': ['', 'left', 'center', 'right', 'justify'],
+  'font-weight': ['', '400', '500', '600', '700', '800', 'bold'],
+  'object-fit': ['', 'contain', 'cover', 'fill', 'none', 'scale-down'],
+};
 const UI_STYLE_FIELDS = [
-  ['position', 'position', 'text', 'static / relative / absolute / fixed'],
-  ['display', 'display', 'text', 'block / flex / grid / none'],
+  ['position', 'position', 'select', ''],
+  ['display', 'display', 'select', ''],
   ['left', 'left', 'text', 'e.g. 20px'],
   ['top', 'top', 'text', 'e.g. 20px'],
   ['width', 'width', 'text', 'e.g. 180px / 100%'],
   ['height', 'height', 'text', 'e.g. 60px / auto'],
-  ['color', 'color', 'text', 'e.g. #ffffff'],
-  ['background', 'background', 'text', 'e.g. #2563eb'],
+  ['color', 'color', 'color', 'e.g. #ffffff'],
+  ['background-color', 'backgroundColor', 'color', 'e.g. #2563eb'],
+  ['background', 'background', 'color', 'color or gradient'],
+  ['background-image', 'backgroundImage', 'bgimage', 'url(...)'],
+  ['border-color', 'borderColor', 'color', 'e.g. #4a4a4a'],
+  ['object-fit', 'objectFit', 'select', ''],
   ['font-size', 'fontSize', 'text', 'e.g. 18px'],
-  ['font-weight', 'fontWeight', 'text', 'e.g. 600 / bold'],
-  ['text-align', 'textAlign', 'text', 'left / center / right'],
+  ['font-weight', 'fontWeight', 'select', ''],
+  ['text-align', 'textAlign', 'select', ''],
   ['padding', 'padding', 'text', 'e.g. 12px 24px'],
   ['margin', 'margin', 'text', 'e.g. 0 auto'],
   ['border-radius', 'borderRadius', 'text', 'e.g. 8px'],
   ['opacity', 'opacity', 'text', '0..1'],
   ['z-index', 'zIndex', 'text', 'e.g. 10'],
 ];
+
+const _colorProbeCtx = document.createElement('canvas').getContext('2d');
+function colorToHex(raw, fallback = '#3a79c2') {
+  const s = String(raw || '').trim();
+  if (!s || !_colorProbeCtx) return fallback;
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+  }
+  const mRgb = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (mRgb) {
+    const toH = (v) => Math.max(0, Math.min(255, Math.round(Number(v)))).toString(16).padStart(2, '0');
+    return `#${toH(mRgb[1])}${toH(mRgb[2])}${toH(mRgb[3])}`;
+  }
+  try {
+    _colorProbeCtx.fillStyle = '#010203';
+    _colorProbeCtx.fillStyle = s;
+    const out = _colorProbeCtx.fillStyle;
+    if (/^#[0-9a-f]{6}$/i.test(out)) return out.toLowerCase();
+  } catch {
+    // ignore invalid color string
+  }
+  return fallback;
+}
 
 function setUiDirty(dirty) {
   uiDirty = dirty;
@@ -1021,12 +1062,15 @@ function getUiElementLabel(el) {
 async function loadUiFiles() {
   if (!currentProject) return;
   try {
-    const [htmlRes, cssRes] = await Promise.all([
+    const [htmlRes, cssRes, imgRes] = await Promise.all([
       fetch('/api/files?flat=1&category=html'),
       fetch('/api/files?flat=1&category=style'),
+      fetch('/api/files?flat=1&category=texture'),
     ]);
     const htmlData = await htmlRes.json();
     const cssData = await cssRes.json();
+    const imgData = await imgRes.json();
+    uiProjectImages = imgData.items || [];
     uiFilesAll = [
       ...(htmlData.items || []),
       ...(cssData.items || []),
@@ -1146,10 +1190,12 @@ function renderUiHierarchy() {
     row.dataset.uiidx = String(item.idx);
     row.style.paddingLeft = `${8 + Math.min(8, item.depth) * 11}px`;
     const tag = item.el.tagName.toLowerCase();
+    const isImg = item.el.tagName === 'IMG';
+    const glyphHtml = isImg ? '<span class="hier-icon" style="color:#e89cd2;">▣</span>' : '';
     const idHtml = item.el.id ? `<span class="ui-tag-id">#${escapeHtml(item.el.id)}</span>` : '';
     const clsHtml = item.el.classList?.length ? ` <span class="ui-tag-cls">.${escapeHtml(Array.from(item.el.classList).slice(0, 2).join('.'))}</span>` : '';
     const hidBadge = isHidden ? '<span class="hier-sub">hidden</span>' : '';
-    row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tag)}${idHtml}${clsHtml}</span>${hidBadge}`;
+    row.innerHTML = `${glyphHtml}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tag)}${idHtml}${clsHtml}</span>${hidBadge}`;
     row.addEventListener('click', () => selectUiElement(item.idx));
     els.uiHierList.appendChild(row);
   }
@@ -1224,6 +1270,105 @@ function selectUiElement(idx) {
   renderUiElementInspector(item);
 }
 
+function updateUiHoverOverlay() {
+  const frameDoc = els.uiPreviewFrame.contentDocument;
+  if (!frameDoc || !frameDoc.body) return;
+  let box = frameDoc.getElementById('__pf-ui-hover__');
+  if (!uiHighlightEnabled || uiHoverIdx === null || uiHoverIdx === uiSelectedIdx) {
+    if (box) box.style.display = 'none';
+    return;
+  }
+  const target = frameDoc.querySelector(`[data-ui-idx="${uiHoverIdx}"]`);
+  if (!target) {
+    if (box) box.style.display = 'none';
+    return;
+  }
+  if (!box) {
+    box = frameDoc.createElement('div');
+    box.id = '__pf-ui-hover__';
+    box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:1px dashed #60a5fa;background:rgba(96,165,250,0.08);box-sizing:border-box;';
+    frameDoc.body.appendChild(box);
+  }
+  const r = target.getBoundingClientRect();
+  box.style.display = 'block';
+  box.style.left = `${Math.max(0, r.left)}px`;
+  box.style.top = `${Math.max(0, r.top)}px`;
+  box.style.width = `${Math.max(2, r.width)}px`;
+  box.style.height = `${Math.max(2, r.height)}px`;
+}
+
+function relativeAssetSrcFromHtml(assetPath) {
+  if (!uiActiveHtmlPath) return assetPath;
+  const htmlDir = uiActiveHtmlPath.includes('/') ? uiActiveHtmlPath.slice(0, uiActiveHtmlPath.lastIndexOf('/')) : '';
+  if (!htmlDir) return assetPath;
+  const fromParts = htmlDir.split('/').filter(Boolean);
+  const toParts = assetPath.split('/').filter(Boolean);
+  while (fromParts.length && toParts.length && fromParts[0] === toParts[0]) {
+    fromParts.shift();
+    toParts.shift();
+  }
+  return [...fromParts.map(() => '..'), ...toParts].join('/');
+}
+
+function resolveImgPreviewUrl(rawSrc) {
+  const s = String(rawSrc || '').trim();
+  if (!s) return '';
+  if (/^(https?:|data:|blob:|\/)/i.test(s)) return s;
+  const htmlDir = uiActiveHtmlPath && uiActiveHtmlPath.includes('/')
+    ? uiActiveHtmlPath.slice(0, uiActiveHtmlPath.lastIndexOf('/') + 1)
+    : '';
+  return `/preview/${htmlDir}${s.replace(/^\.\//, '')}`;
+}
+
+function rebuildUiPreviewAndSelect(selectIdx = null) {
+  if (!uiSourceDoc || !uiActiveHtmlPath) return;
+  uiElementsList = buildUiElementsList(uiSourceDoc);
+  uiSelectedIdx = selectIdx !== null && selectIdx < uiElementsList.length ? selectIdx : null;
+  renderUiHierarchy();
+  els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, uiActiveHtmlPath);
+}
+
+function addUiElement(kind) {
+  if (!uiSourceDoc || !uiSourceDoc.body) {
+    addLog('editor', 'warn', 'Open an HTML file in UI tab first.');
+    return;
+  }
+  const selItem = uiElementsList.find((x) => x.idx === uiSelectedIdx);
+  const canContain = selItem && !['IMG', 'INPUT', 'CANVAS', 'VIDEO', 'AUDIO', 'BR', 'HR', 'SVG'].includes(selItem.el.tagName);
+  const parent = canContain ? selItem.el : uiSourceDoc.body;
+
+  let newEl;
+  if (kind === 'img') {
+    newEl = uiSourceDoc.createElement('img');
+    const firstImg = uiProjectImages[0];
+    if (firstImg) {
+      newEl.setAttribute('src', relativeAssetSrcFromHtml(firstImg.path));
+      newEl.setAttribute('alt', firstImg.name);
+    } else {
+      newEl.setAttribute('alt', 'image');
+    }
+    newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; width:120px; height:auto; object-fit:contain;');
+  } else if (kind === 'button') {
+    newEl = uiSourceDoc.createElement('button');
+    newEl.textContent = 'Button';
+    newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; padding:10px 18px; background:#2563eb; color:#ffffff; border:none; border-radius:6px;');
+  } else if (kind === 'text') {
+    newEl = uiSourceDoc.createElement('p');
+    newEl.textContent = 'New Text';
+    newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; color:#ffffff; font-size:18px; margin:0;');
+  } else {
+    newEl = uiSourceDoc.createElement('div');
+    newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; width:140px; height:90px; background:rgba(58,121,194,0.35);');
+  }
+
+  parent.appendChild(newEl);
+  uiElementsList = buildUiElementsList(uiSourceDoc);
+  const createdItem = uiElementsList.find((x) => x.el === newEl);
+  setUiDirty(true);
+  rebuildUiPreviewAndSelect(createdItem ? createdItem.idx : null);
+  addLog('editor', 'info', `Added <${newEl.tagName.toLowerCase()}> to UI.`);
+}
+
 function getPreviewElByIdx(idx) {
   return els.uiPreviewFrame.contentDocument?.querySelector(`[data-ui-idx="${idx}"]`) || null;
 }
@@ -1294,6 +1439,71 @@ function renderUiElementInspector(item) {
     });
   }
 
+  // Dedicated Image Section for <img> elements
+  if (el.tagName === 'IMG') {
+    const imgSec = document.createElement('div');
+    imgSec.className = 'u-section';
+    const curSrc = el.getAttribute('src') || '';
+    const imgOptions = ['<option value="">— Pick project image —</option>']
+      .concat(uiProjectImages.map((im) => {
+        const rel = relativeAssetSrcFromHtml(im.path);
+        const selAttr = rel === curSrc || im.path === curSrc ? ' selected' : '';
+        return `<option value="${escapeHtml(rel)}"${selAttr}>${escapeHtml(im.path)}</option>`;
+      }))
+      .join('');
+    imgSec.innerHTML = `
+      <div class="u-section-head">
+        <span>Image Source</span>
+        <span class="mono-small" id="ui-img-dims"></span>
+      </div>
+      <div class="u-section-body">
+        <div class="insp-preview-box checker" style="min-height:80px; max-height:170px;">
+          <img id="ui-img-thumb" src="${escapeHtml(resolveImgPreviewUrl(curSrc))}" alt="${escapeHtml(el.getAttribute('alt') || '')}" />
+        </div>
+        <div class="field">
+          <label>Pick from Project Images (${uiProjectImages.length})</label>
+          <select id="ui-img-picker">${imgOptions}</select>
+        </div>
+        <div class="u-prop-row"><span class="u-prop-key">src</span><input type="text" id="ui-img-src" value="${escapeHtml(curSrc)}" /></div>
+        <div class="u-prop-row"><span class="u-prop-key">alt</span><input type="text" id="ui-img-alt" value="${escapeHtml(el.getAttribute('alt') || '')}" /></div>
+      </div>`;
+    const thumb = imgSec.querySelector('#ui-img-thumb');
+    const dims = imgSec.querySelector('#ui-img-dims');
+    const srcInp = imgSec.querySelector('#ui-img-src');
+    const picker = imgSec.querySelector('#ui-img-picker');
+    const altInp = imgSec.querySelector('#ui-img-alt');
+
+    thumb.addEventListener('load', () => {
+      if (dims) dims.textContent = `${thumb.naturalWidth}×${thumb.naturalHeight}`;
+    });
+    const setImgSrc = (nextSrc) => {
+      const s = nextSrc.trim();
+      const pEl = getPreviewElByIdx(item.idx);
+      if (s) {
+        el.setAttribute('src', s);
+        pEl?.setAttribute('src', s);
+      } else {
+        el.removeAttribute('src');
+        pEl?.removeAttribute('src');
+      }
+      thumb.src = resolveImgPreviewUrl(s);
+      setUiDirty(true);
+      setTimeout(updateUiHighlightOverlay, 50);
+    };
+    picker.addEventListener('change', () => {
+      if (!picker.value) return;
+      srcInp.value = picker.value;
+      setImgSrc(picker.value);
+    });
+    srcInp.addEventListener('input', () => setImgSrc(srcInp.value));
+    altInp.addEventListener('input', () => {
+      el.setAttribute('alt', altInp.value);
+      getPreviewElByIdx(item.idx)?.setAttribute('alt', altInp.value);
+      setUiDirty(true);
+    });
+    container.appendChild(imgSec);
+  }
+
   // Inline Style Section
   const styleSec = document.createElement('div');
   styleSec.className = 'u-section';
@@ -1301,18 +1511,20 @@ function renderUiElementInspector(item) {
   const styleBody = document.createElement('div');
   styleBody.className = 'u-section-body';
 
-  for (const [cssProp, , , ph] of UI_STYLE_FIELDS) {
+  const previewElForStyles = getPreviewElByIdx(item.idx);
+  const previewWin = els.uiPreviewFrame.contentWindow;
+  const computed = previewElForStyles && previewWin ? previewWin.getComputedStyle(previewElForStyles) : null;
+
+  for (const [cssProp, , fieldType, ph] of UI_STYLE_FIELDS) {
     const row = document.createElement('div');
     row.className = 'u-prop-row';
     const lbl = document.createElement('span');
     lbl.className = 'u-prop-key';
     lbl.textContent = cssProp;
-    const inp = document.createElement('input');
-    inp.type = 'text';
-    inp.placeholder = ph;
-    inp.value = el.style.getPropertyValue(cssProp) || '';
-    inp.addEventListener('input', () => {
-      const val = inp.value.trim();
+
+    const inlineVal = el.style.getPropertyValue(cssProp) || '';
+    const applyStyleVal = (nextVal) => {
+      const val = nextVal.trim();
       const pEl = getPreviewElByIdx(item.idx);
       if (val) {
         el.style.setProperty(cssProp, val);
@@ -1324,8 +1536,119 @@ function renderUiElementInspector(item) {
       if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
       setUiDirty(true);
       setTimeout(updateUiHighlightOverlay, 0);
-    });
-    row.append(lbl, inp);
+    };
+
+    if (fieldType === 'color') {
+      const wrap = document.createElement('div');
+      wrap.className = 'u-color-wrap';
+
+      const picker = document.createElement('input');
+      picker.type = 'color';
+      picker.title = `Pick ${cssProp}`;
+
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = ph;
+      inp.value = inlineVal;
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'u-color-clear';
+      clearBtn.textContent = '×';
+      clearBtn.title = `Clear inline ${cssProp}`;
+
+      const computedProp = cssProp === 'background' ? 'background-color' : cssProp;
+      const seedColor = inlineVal || computed?.getPropertyValue(computedProp) || '';
+      const initialHex = colorToHex(seedColor, cssProp === 'color' ? '#ffffff' : '#3a79c2');
+      picker.value = initialHex;
+
+      const paintField = (colorStr) => {
+        if (colorStr) {
+          const hex = colorToHex(colorStr, '');
+          if (hex) {
+            picker.value = hex;
+            inp.style.boxShadow = `inset 4px 0 0 ${hex}`;
+            inp.style.borderColor = hex;
+          }
+        } else {
+          inp.style.boxShadow = '';
+          inp.style.borderColor = '';
+        }
+      };
+      paintField(inlineVal);
+
+      picker.addEventListener('input', () => {
+        inp.value = picker.value;
+        paintField(picker.value);
+        applyStyleVal(picker.value);
+      });
+      inp.addEventListener('input', () => {
+        paintField(inp.value.trim());
+        applyStyleVal(inp.value);
+      });
+      clearBtn.addEventListener('click', () => {
+        inp.value = '';
+        paintField('');
+        applyStyleVal('');
+      });
+
+      wrap.append(picker, inp, clearBtn);
+      row.append(lbl, wrap);
+    } else if (fieldType === 'select') {
+      const sel = document.createElement('select');
+      for (const optVal of UI_ENUM_STYLES[cssProp] || ['']) {
+        const opt = document.createElement('option');
+        opt.value = optVal;
+        opt.textContent = optVal || '(default)';
+        if (optVal === inlineVal) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => applyStyleVal(sel.value));
+      row.append(lbl, sel);
+    } else if (fieldType === 'bgimage') {
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.gap = '3px';
+      const sel = document.createElement('select');
+      sel.innerHTML = '<option value="">(pick image…)</option>' + uiProjectImages.map((im) => {
+        const rel = relativeAssetSrcFromHtml(im.path);
+        return `<option value="${escapeHtml(rel)}">${escapeHtml(im.path)}</option>`;
+      }).join('');
+      const inpRow = document.createElement('div');
+      inpRow.className = 'u-color-wrap';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = ph;
+      inp.value = inlineVal;
+      const clr = document.createElement('button');
+      clr.type = 'button';
+      clr.className = 'u-color-clear';
+      clr.textContent = '×';
+      clr.title = 'Clear background-image';
+      sel.addEventListener('change', () => {
+        if (!sel.value) return;
+        const cssVal = `url("${sel.value}")`;
+        inp.value = cssVal;
+        applyStyleVal(cssVal);
+      });
+      inp.addEventListener('input', () => applyStyleVal(inp.value));
+      clr.addEventListener('click', () => {
+        inp.value = '';
+        sel.value = '';
+        applyStyleVal('');
+      });
+      inpRow.append(inp, clr);
+      wrap.append(sel, inpRow);
+      row.append(lbl, wrap);
+    } else {
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = ph;
+      inp.value = inlineVal;
+      inp.addEventListener('input', () => applyStyleVal(inp.value));
+      row.append(lbl, inp);
+    }
     styleBody.appendChild(row);
   }
   styleSec.appendChild(styleBody);
@@ -1372,11 +1695,45 @@ function renderUiElementInspector(item) {
   attrSec.appendChild(attrBody);
   container.appendChild(attrSec);
 
-  // Save / Edit Raw buttons
+  // Duplicate / Delete / Save / Edit Raw buttons
   const actSec = document.createElement('div');
   actSec.className = 'u-section';
   const actBody = document.createElement('div');
   actBody.className = 'u-section-body';
+
+  if (el !== uiSourceDoc.body) {
+    const elemRow = document.createElement('div');
+    elemRow.className = 'btn-grid';
+    const dupBtn = document.createElement('button');
+    dupBtn.type = 'button';
+    dupBtn.textContent = 'Duplicate';
+    dupBtn.addEventListener('click', () => {
+      const clone = el.cloneNode(true);
+      if (clone.id) clone.id = `${clone.id}-copy`;
+      el.parentNode?.insertBefore(clone, el.nextSibling);
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const added = uiElementsList.find((x) => x.el === clone);
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(added ? added.idx : null);
+      addLog('editor', 'info', `Duplicated <${tag}>`);
+    });
+    const delBtn = document.createElement('button');
+    delBtn.className = 'danger';
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', () => {
+      el.remove();
+      uiSelectedIdx = null;
+      els.uiSelectedBadge.style.display = 'none';
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(null);
+      renderInspectorForItem(null);
+      addLog('editor', 'warn', `Deleted <${tag}> from UI`);
+    });
+    elemRow.append(dupBtn, delBtn);
+    actBody.appendChild(elemRow);
+  }
+
   const btnRow = document.createElement('div');
   btnRow.className = 'btn-grid';
   const saveBtn = document.createElement('button');
@@ -1422,18 +1779,46 @@ async function openUiHtmlFile(relPath) {
     els.uiPreviewFrame.onload = () => {
       const fdoc = els.uiPreviewFrame.contentDocument;
       if (fdoc) {
+        const findUiTargetAtPoint = (ev) => {
+          if (typeof fdoc.elementsFromPoint === 'function') {
+            const stack = fdoc.elementsFromPoint(ev.clientX, ev.clientY);
+            // Prefer clickable visual elements (img/button/input/svg) over generic wrappers
+            const preferred = stack.find((n) => n.hasAttribute?.('data-ui-idx') && ['IMG', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes(n.tagName));
+            if (preferred) return preferred;
+            const any = stack.find((n) => n.hasAttribute?.('data-ui-idx'));
+            if (any) return any;
+          }
+          return ev.target?.closest?.('[data-ui-idx]') || null;
+        };
+        fdoc.addEventListener('mousemove', (e) => {
+          const hit = findUiTargetAtPoint(e);
+          const nextIdx = hit ? Number(hit.getAttribute('data-ui-idx')) : null;
+          if (nextIdx !== uiHoverIdx) {
+            uiHoverIdx = nextIdx;
+            updateUiHoverOverlay();
+          }
+        }, true);
+        fdoc.addEventListener('mouseleave', () => {
+          uiHoverIdx = null;
+          updateUiHoverOverlay();
+        });
         fdoc.addEventListener('click', (e) => {
-          const hit = e.target?.closest?.('[data-ui-idx]');
+          const hit = findUiTargetAtPoint(e);
           if (hit) {
             e.preventDefault();
             e.stopPropagation();
             selectUiElement(Number(hit.getAttribute('data-ui-idx')));
           }
         }, true);
-        fdoc.addEventListener('scroll', updateUiHighlightOverlay, true);
+        fdoc.addEventListener('scroll', () => {
+          updateUiHighlightOverlay();
+          updateUiHoverOverlay();
+        }, true);
         els.uiPreviewFrame.contentWindow?.addEventListener('resize', updateUiHighlightOverlay);
       }
-      if (uiSelectedIdx !== null) updateUiHighlightOverlay();
+      if (uiSelectedIdx !== null) {
+        selectUiElement(uiSelectedIdx);
+      }
     };
     els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, data.path);
     addLog('editor', 'info', `UI View opened ${data.path} (${uiElementsList.length} element(s))`);
@@ -1482,6 +1867,40 @@ function applyUiScale(pct) {
 }
 els.uiScale.addEventListener('input', () => applyUiScale(els.uiScale.value));
 els.uiScaleVal.addEventListener('dblclick', () => applyUiScale(100));
+
+els.btnUiAddDiv.addEventListener('click', () => addUiElement('div'));
+els.btnUiAddText.addEventListener('click', () => addUiElement('text'));
+els.btnUiAddBtn.addEventListener('click', () => addUiElement('button'));
+els.btnUiAddImg.addEventListener('click', () => addUiElement('img'));
+
+// Arrow-key nudging for selected UI element
+window.addEventListener('keydown', (e) => {
+  if (activeView !== 'ui' || uiSelectedIdx === null) return;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const item = uiElementsList.find((x) => x.idx === uiSelectedIdx);
+  if (!item) return;
+  e.preventDefault();
+  const step = e.shiftKey ? 10 : 1;
+  const el = item.el;
+  const pEl = getPreviewElByIdx(item.idx);
+  if (!el.style.position && pEl) {
+    const cs = els.uiPreviewFrame.contentWindow?.getComputedStyle(pEl);
+    if (cs?.position === 'static') {
+      el.style.position = 'relative';
+      pEl.style.position = 'relative';
+    }
+  }
+  const prop = e.key === 'ArrowLeft' || e.key === 'ArrowRight' ? 'left' : 'top';
+  const cur = parseFloat(el.style.getPropertyValue(prop) || '0') || 0;
+  const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? step : -step;
+  const nextVal = `${Math.round(cur + delta)}px`;
+  el.style.setProperty(prop, nextVal);
+  pEl?.style.setProperty(prop, nextVal);
+  setUiDirty(true);
+  updateUiHighlightOverlay();
+  renderUiElementInspector(item);
+});
 document.querySelectorAll('.ui-aspect-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const mode = btn.dataset.uiAspect;
@@ -2212,7 +2631,7 @@ async function loadProject(pathToLoad) {
       els.sceneStatus.textContent = `${sceneJsonElements.length} scene data element(s) available in Hierarchy.`;
       addLog('editor', 'info', `No 3D model files — loaded ${sceneJsonElements.length} scene JSON element(s).`);
     } else {
-      els.sceneStatus.textContent = 'Reference Cube (no .glb / .gltf / .obj / scene JSON in project)';
+      els.sceneStatus.textContent = 'Empty scene (no .glb / .gltf / .obj / scene JSON in project)';
     }
   } catch (err) {
     addLog('editor', 'error', err.message);

@@ -1126,6 +1126,42 @@ button.toggle-on {
   white-space: nowrap;
 }
 
+.u-color-wrap {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.u-color-wrap input[type="color"] {
+  width: 24px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid var(--u-border-dark);
+  border-radius: 2px;
+  background: var(--u-bg-well);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.u-color-wrap input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.u-color-wrap input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 1px;
+}
+.u-color-wrap input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+}
+.u-color-clear {
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
 .hier-group-label {
   padding: 4px 8px 2px;
   font-size: 9.5px;
