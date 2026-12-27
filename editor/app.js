@@ -4483,6 +4483,53 @@ evt.addEventListener('buildDone', async (e) => {
 
 // Boot
 (async function init() {
+  // Make all sections in Inspector, Logic, Android, and Info panels collapsible (Unity-style foldouts, persisted)
+  const COLLAPSE_KEY = 'pf_sidebar_collapsed';
+  let savedCollapsed = {};
+  try { savedCollapsed = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}') || {}; } catch {}
+
+  const decorateCollapsibleSections = (root) => {
+    if (!root) return;
+    root.querySelectorAll('.u-section').forEach((sec) => {
+      if (sec.dataset.collapsibleBound === '1') return;
+      const head = sec.querySelector(':scope > .u-section-head');
+      const titleSpan = head?.querySelector('span');
+      if (!head || !titleSpan) return;
+      sec.dataset.collapsibleBound = '1';
+      sec.classList.add('is-collapsible');
+
+      const panelId = sec.closest('.tab-pane')?.id || 'panel';
+      // Normalize dynamic counts like "Script Properties (12)" so state persists cleanly
+      const rawTitle = titleSpan.textContent.replace(/\(\d+\)/g, '').trim();
+      const key = `${panelId}:${sec.id || rawTitle}`;
+
+      if (!titleSpan.querySelector('.u-collapse-arrow')) {
+        const arrow = document.createElement('span');
+        arrow.className = 'u-collapse-arrow';
+        arrow.textContent = '▾';
+        titleSpan.prepend(arrow);
+      }
+      if (savedCollapsed[key]) sec.classList.add('is-collapsed');
+
+      head.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, textarea, a')) return;
+        const collapsed = sec.classList.toggle('is-collapsed');
+        savedCollapsed[key] = collapsed;
+        try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(savedCollapsed)); } catch {}
+      });
+    });
+  };
+
+  ['tab-inspector', 'tab-logic', 'tab-android', 'tab-project'].forEach((id) => {
+    const pane = document.getElementById(id);
+    if (!pane) return;
+    decorateCollapsibleSections(pane);
+    if (id === 'tab-inspector') {
+      const mo = new MutationObserver(() => decorateCollapsibleSections(pane));
+      mo.observe(pane, { childList: true, subtree: true });
+    }
+  });
+
   try {
     const res = await fetch('/api/info');
     const info = await res.json();

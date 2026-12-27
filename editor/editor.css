@@ -1121,6 +1121,31 @@ button.toggle-on {
   letter-spacing: 0.2px;
 }
 
+.u-section.is-collapsible > .u-section-head {
+  cursor: pointer;
+  user-select: none;
+}
+.u-section.is-collapsible > .u-section-head:hover {
+  background: #4b4b4b;
+}
+.u-section.is-collapsed > .u-section-head {
+  border-bottom: none;
+}
+.u-section.is-collapsed > .u-section-body {
+  display: none;
+}
+.u-collapse-arrow {
+  display: inline-block;
+  width: 11px;
+  margin-right: 4px;
+  font-size: 9px;
+  color: var(--u-text-muted);
+  transition: transform 0.1s ease;
+}
+.u-section.is-collapsed .u-collapse-arrow {
+  transform: rotate(-90deg);
+}
+
 .u-section-body {
   padding: 8px;
   display: flex;
