@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="editor/icon.svg" alt="Pillowfort Editor Icon" width="128" height="128" />
+</p>
+
 # Pillowfort Editor
 
 A lightweight, dark-themed local game editor for viewing, editing, testing, and packaging **Google Pillowfort** web game projects (HTML, CSS, TypeScript/JavaScript, 2D/3D assets, fonts, and audio) — plus optional **Android APK / AAB** builds via Capacitor.
@@ -64,11 +68,9 @@ PORT=4200 node editor/server.mjs --open
 node editor/server.mjs --lan
 ```
 
-Then visit `http://127.0.0.1:4173` in your browser (or the URL printed in the terminal).
-
----
-
 ## Feature Manual
+
+ <img src="editor\Screenshot.png" alt="DoorCore Icon" />
 
 ### Top Toolbar
 - **`Browse…` / `Load`**: Choose and load any Pillowfort project folder (or any web game folder).
