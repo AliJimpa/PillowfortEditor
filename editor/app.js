@@ -71,6 +71,21 @@ const els = {
   btnCodeSavePlay: document.getElementById('btn-code-save-play'),
   btnCodeRevert: document.getElementById('btn-code-revert'),
 
+  uiFileSelect: document.getElementById('ui-file-select'),
+  uiFilesCount: document.getElementById('ui-files-count'),
+  uiFilesList: document.getElementById('ui-files-list'),
+  uiHierCount: document.getElementById('ui-hier-count'),
+  uiHierList: document.getElementById('ui-hier-list'),
+  uiFrameShell: document.getElementById('ui-frame-shell'),
+  uiPreviewFrame: document.getElementById('ui-preview-frame'),
+  uiEmptyOverlay: document.getElementById('ui-empty-overlay'),
+  uiSelectedBadge: document.getElementById('ui-selected-badge'),
+  uiScale: document.getElementById('ui-scale'),
+  uiScaleVal: document.getElementById('ui-scale-val'),
+  btnUiHighlight: document.getElementById('btn-ui-highlight'),
+  btnUiReload: document.getElementById('btn-ui-reload'),
+  btnUiSave: document.getElementById('btn-ui-save'),
+
   inspectorContent: document.getElementById('inspector-content'),
 
   fmBreadcrumbs: document.getElementById('fm-breadcrumbs'),
@@ -958,6 +973,526 @@ async function loadModelIntoScene(relPath, rowEl = null, { solo = false } = {}) 
 }
 
 // ============================================================
+// UI Visual Editor (HTML / CSS)
+// ============================================================
+let uiFilesAll = []; // [{ path, name, category }]
+let uiActiveHtmlPath = null;
+let uiHasDoctype = true;
+let uiSourceDoc = null;
+let uiElementsList = []; // [{ idx, el, depth, label }]
+let uiSelectedIdx = null;
+let uiHighlightEnabled = true;
+let uiDirty = false;
+
+const UI_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'NOSCRIPT', 'TEMPLATE']);
+const UI_STYLE_FIELDS = [
+  ['position', 'position', 'text', 'static / relative / absolute / fixed'],
+  ['display', 'display', 'text', 'block / flex / grid / none'],
+  ['left', 'left', 'text', 'e.g. 20px'],
+  ['top', 'top', 'text', 'e.g. 20px'],
+  ['width', 'width', 'text', 'e.g. 180px / 100%'],
+  ['height', 'height', 'text', 'e.g. 60px / auto'],
+  ['color', 'color', 'text', 'e.g. #ffffff'],
+  ['background', 'background', 'text', 'e.g. #2563eb'],
+  ['font-size', 'fontSize', 'text', 'e.g. 18px'],
+  ['font-weight', 'fontWeight', 'text', 'e.g. 600 / bold'],
+  ['text-align', 'textAlign', 'text', 'left / center / right'],
+  ['padding', 'padding', 'text', 'e.g. 12px 24px'],
+  ['margin', 'margin', 'text', 'e.g. 0 auto'],
+  ['border-radius', 'borderRadius', 'text', 'e.g. 8px'],
+  ['opacity', 'opacity', 'text', '0..1'],
+  ['z-index', 'zIndex', 'text', 'e.g. 10'],
+];
+
+function setUiDirty(dirty) {
+  uiDirty = dirty;
+  els.btnUiSave.disabled = !uiActiveHtmlPath || !dirty;
+  els.btnUiSave.textContent = dirty ? 'Save HTML *' : 'Save HTML';
+}
+
+function getUiElementLabel(el) {
+  const tag = el.tagName.toLowerCase();
+  const id = el.id ? `#${el.id}` : '';
+  const cls = el.classList && el.classList.length ? `.${Array.from(el.classList).slice(0, 2).join('.')}` : '';
+  return `${tag}${id}${cls}`;
+}
+
+async function loadUiFiles() {
+  if (!currentProject) return;
+  try {
+    const [htmlRes, cssRes] = await Promise.all([
+      fetch('/api/files?flat=1&category=html'),
+      fetch('/api/files?flat=1&category=style'),
+    ]);
+    const htmlData = await htmlRes.json();
+    const cssData = await cssRes.json();
+    uiFilesAll = [
+      ...(htmlData.items || []),
+      ...(cssData.items || []),
+    ];
+
+    els.uiFilesCount.textContent = uiFilesAll.length;
+    els.uiFileSelect.innerHTML = '';
+    els.uiFilesList.innerHTML = '';
+
+    if (uiFilesAll.length === 0) {
+      els.uiFileSelect.innerHTML = '<option value="">— No UI files —</option>';
+      els.uiFilesList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No HTML/CSS files found.</div>';
+      return;
+    }
+
+    for (const f of uiFilesAll) {
+      const opt = document.createElement('option');
+      opt.value = f.path;
+      opt.textContent = `${f.category === 'html' ? '<>' : '#'} ${f.path}`;
+      els.uiFileSelect.appendChild(opt);
+
+      const row = document.createElement('div');
+      row.className = `hier-item${uiActiveHtmlPath === f.path ? ' active' : ''}`;
+      row.dataset.uipath = f.path;
+      row.title = f.path;
+      const color = f.category === 'html' ? '#f2886b' : '#9ec0f8';
+      const icon = f.category === 'html' ? '<>' : '#';
+      row.innerHTML = `<span class="hier-icon" style="color:${color}; font-weight:700;">${icon}</span><span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(f.name)}</span><span class="hier-sub">${f.category.toUpperCase()}</span>`;
+      row.addEventListener('click', () => selectUiFile(f.path));
+      els.uiFilesList.appendChild(row);
+    }
+
+    // Auto-open entry HTML (or first HTML) if none open yet
+    const stillExists = uiActiveHtmlPath && uiFilesAll.some((x) => x.path === uiActiveHtmlPath);
+    if (!stillExists) {
+      const firstHtml = uiFilesAll.find((x) => x.path === currentProject.entryHtml) || uiFilesAll.find((x) => x.category === 'html');
+      if (firstHtml) {
+        await openUiHtmlFile(firstHtml.path);
+      }
+    }
+  } catch (err) {
+    addLog('editor', 'warn', `UI files scan failed: ${err.message}`);
+  }
+}
+
+function selectUiFile(relPath) {
+  const f = uiFilesAll.find((x) => x.path === relPath);
+  if (!f) return;
+  els.uiFileSelect.value = relPath;
+  if (f.category === 'style') {
+    addLog('editor', 'info', `Opening stylesheet in Code tab: ${relPath}`);
+    openCodeFile(relPath);
+    return;
+  }
+  openUiHtmlFile(relPath);
+}
+
+function buildUiElementsList(doc) {
+  const list = [];
+  let idx = 0;
+  function walk(node, depth) {
+    if (!node || node.nodeType !== 1) return;
+    if (UI_SKIP_TAGS.has(node.tagName)) return;
+    list.push({ idx, el: node, depth, label: getUiElementLabel(node) });
+    idx++;
+    for (const child of node.children || []) {
+      walk(child, depth + 1);
+    }
+  }
+  if (doc.body) walk(doc.body, 0);
+  return list;
+}
+
+function buildPreviewSrcdoc(sourceDoc, htmlPath) {
+  const clone = sourceDoc.documentElement.cloneNode(true);
+  // Tag elements inside preview clone ONLY (never mutate uiSourceDoc with data-ui-idx)
+  let idx = 0;
+  function tagClone(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (UI_SKIP_TAGS.has(node.tagName)) return;
+    node.setAttribute('data-ui-idx', String(idx++));
+    for (const child of node.children || []) tagClone(child);
+  }
+  const cloneBody = clone.querySelector('body');
+  if (cloneBody) tagClone(cloneBody);
+
+  // Inject <base> so relative CSS & image paths load cleanly from /preview/
+  const slashIdx = htmlPath.lastIndexOf('/');
+  const baseHref = `/preview/${slashIdx >= 0 ? htmlPath.slice(0, slashIdx + 1) : ''}`;
+  let head = clone.querySelector('head');
+  if (!head) {
+    head = sourceDoc.createElement('head');
+    clone.insertBefore(head, clone.firstChild);
+  }
+  const baseEl = sourceDoc.createElement('base');
+  baseEl.setAttribute('href', baseHref);
+  head.insertBefore(baseEl, head.firstChild);
+
+  // Remove <script> tags in preview clone (sandbox already blocks execution)
+  clone.querySelectorAll('script').forEach((s) => s.remove());
+
+  return '<!doctype html>\n' + clone.outerHTML;
+}
+
+function renderUiHierarchy() {
+  els.uiHierCount.textContent = uiElementsList.length;
+  els.uiHierList.innerHTML = '';
+  if (uiElementsList.length === 0) {
+    els.uiHierList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No HTML elements found.</div>';
+    return;
+  }
+
+  for (const item of uiElementsList) {
+    const row = document.createElement('div');
+    const isHidden = item.el.hasAttribute('hidden');
+    row.className = `hier-item${uiSelectedIdx === item.idx ? ' active' : ''}${isHidden ? ' hier-hidden' : ''}`;
+    row.dataset.uiidx = String(item.idx);
+    row.style.paddingLeft = `${8 + Math.min(8, item.depth) * 11}px`;
+    const tag = item.el.tagName.toLowerCase();
+    const idHtml = item.el.id ? `<span class="ui-tag-id">#${escapeHtml(item.el.id)}</span>` : '';
+    const clsHtml = item.el.classList?.length ? ` <span class="ui-tag-cls">.${escapeHtml(Array.from(item.el.classList).slice(0, 2).join('.'))}</span>` : '';
+    const hidBadge = isHidden ? '<span class="hier-sub">hidden</span>' : '';
+    row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tag)}${idHtml}${clsHtml}</span>${hidBadge}`;
+    row.addEventListener('click', () => selectUiElement(item.idx));
+    els.uiHierList.appendChild(row);
+  }
+}
+
+function updateUiHighlightOverlay() {
+  const frameDoc = els.uiPreviewFrame.contentDocument;
+  if (!frameDoc || !frameDoc.body) return;
+
+  let box = frameDoc.getElementById('__pf-ui-highlight__');
+  if (!uiHighlightEnabled || uiSelectedIdx === null) {
+    if (box) box.style.display = 'none';
+    return;
+  }
+
+  const target = frameDoc.querySelector(`[data-ui-idx="${uiSelectedIdx}"]`);
+  if (!target) {
+    if (box) box.style.display = 'none';
+    return;
+  }
+
+  if (!box) {
+    box = frameDoc.createElement('div');
+    box.id = '__pf-ui-highlight__';
+    box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #3a79c2;background:rgba(58,121,194,0.14);box-sizing:border-box;transition:all 0.06s ease;';
+    const tagLbl = frameDoc.createElement('div');
+    tagLbl.id = '__pf-ui-highlight-lbl__';
+    tagLbl.style.cssText = 'position:absolute;left:-2px;top:-18px;background:#2c5d87;color:#fff;font:600 10px Segoe UI,sans-serif;padding:1px 5px;white-space:nowrap;border-radius:2px 2px 0 0;';
+    box.appendChild(tagLbl);
+    frameDoc.body.appendChild(box);
+  }
+
+  const r = target.getBoundingClientRect();
+  box.style.display = 'block';
+  box.style.left = `${Math.max(0, r.left)}px`;
+  box.style.top = `${Math.max(0, r.top)}px`;
+  box.style.width = `${Math.max(2, r.width)}px`;
+  box.style.height = `${Math.max(2, r.height)}px`;
+  const lbl = frameDoc.getElementById('__pf-ui-highlight-lbl__');
+  if (lbl) {
+    const item = uiElementsList.find((x) => x.idx === uiSelectedIdx);
+    const topPos = r.top < 20 ? `${r.height + 2}px` : '-18px';
+    lbl.style.top = topPos;
+    lbl.textContent = `${item?.label || target.tagName.toLowerCase()}  (${Math.round(r.width)}×${Math.round(r.height)})`;
+  }
+}
+
+function selectUiElement(idx) {
+  const item = uiElementsList.find((x) => x.idx === idx);
+  if (!item) return;
+  uiSelectedIdx = idx;
+
+  // Highlight in Hierarchy & scroll row into view
+  els.uiHierList.querySelectorAll('.hier-item').forEach((row) => {
+    const match = Number(row.dataset.uiidx) === idx;
+    row.classList.toggle('active', match);
+    if (match) row.scrollIntoView({ block: 'nearest' });
+  });
+
+  els.uiSelectedBadge.style.display = 'inline-block';
+  els.uiSelectedBadge.textContent = item.label;
+
+  // Scroll & highlight inside preview iframe
+  const frameDoc = els.uiPreviewFrame.contentDocument;
+  const previewEl = frameDoc?.querySelector(`[data-ui-idx="${idx}"]`);
+  if (previewEl) {
+    try { previewEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+  }
+  updateUiHighlightOverlay();
+
+  // Open Inspector for this HTML element
+  renderUiElementInspector(item);
+}
+
+function getPreviewElByIdx(idx) {
+  return els.uiPreviewFrame.contentDocument?.querySelector(`[data-ui-idx="${idx}"]`) || null;
+}
+
+function renderUiElementInspector(item) {
+  switchTab('inspector');
+  const el = item.el;
+  const tag = el.tagName.toLowerCase();
+  const isLeafText = el.children.length === 0 && !['INPUT', 'IMG', 'CANVAS', 'VIDEO', 'AUDIO', 'BR', 'HR', 'SVG'].includes(el.tagName);
+
+  const container = document.createElement('div');
+  container.style.display = 'flex';
+  container.style.flexDirection = 'column';
+  container.style.gap = '6px';
+
+  // Header
+  const headSec = document.createElement('div');
+  headSec.className = 'u-section';
+  headSec.innerHTML = `
+    <div class="u-section-head">
+      <span>&lt;${escapeHtml(tag)}&gt; UI Element</span>
+      <span class="badge info">HTML</span>
+    </div>
+    <div class="u-section-body">
+      <div class="mono-small">File: <strong style="color:var(--u-accent-text);">${escapeHtml(uiActiveHtmlPath)}</strong></div>
+      <div class="u-prop-row"><span class="u-prop-key">id</span><input type="text" id="ui-inp-id" value="${escapeHtml(el.id || '')}" /></div>
+      <div class="u-prop-row"><span class="u-prop-key">class</span><input type="text" id="ui-inp-class" value="${escapeHtml(el.getAttribute('class') || '')}" /></div>
+      <label class="checkbox-row"><input type="checkbox" id="ui-inp-hidden" ${el.hasAttribute('hidden') ? 'checked' : ''} /><span>hidden</span></label>
+      ${isLeafText ? `<div class="field"><label>Text Content</label><textarea id="ui-inp-text" rows="2">${escapeHtml(el.textContent || '')}</textarea></div>` : ''}
+    </div>`;
+  container.appendChild(headSec);
+
+  const syncAfterEdit = () => {
+    setUiDirty(true);
+    item.label = getUiElementLabel(el);
+    els.uiSelectedBadge.textContent = item.label;
+    renderUiHierarchy();
+    setTimeout(updateUiHighlightOverlay, 0);
+  };
+
+  headSec.querySelector('#ui-inp-id').addEventListener('input', (e) => {
+    const val = e.target.value.trim();
+    const pEl = getPreviewElByIdx(item.idx);
+    if (val) { el.setAttribute('id', val); pEl?.setAttribute('id', val); }
+    else { el.removeAttribute('id'); pEl?.removeAttribute('id'); }
+    syncAfterEdit();
+  });
+  headSec.querySelector('#ui-inp-class').addEventListener('input', (e) => {
+    const val = e.target.value;
+    const pEl = getPreviewElByIdx(item.idx);
+    if (val.trim()) { el.setAttribute('class', val); pEl?.setAttribute('class', val); }
+    else { el.removeAttribute('class'); pEl?.removeAttribute('class'); }
+    syncAfterEdit();
+  });
+  headSec.querySelector('#ui-inp-hidden').addEventListener('change', (e) => {
+    const pEl = getPreviewElByIdx(item.idx);
+    if (e.target.checked) { el.setAttribute('hidden', ''); pEl?.setAttribute('hidden', ''); }
+    else { el.removeAttribute('hidden'); pEl?.removeAttribute('hidden'); }
+    syncAfterEdit();
+  });
+  const textInp = headSec.querySelector('#ui-inp-text');
+  if (textInp) {
+    textInp.addEventListener('input', (e) => {
+      el.textContent = e.target.value;
+      const pEl = getPreviewElByIdx(item.idx);
+      if (pEl) pEl.textContent = e.target.value;
+      syncAfterEdit();
+    });
+  }
+
+  // Inline Style Section
+  const styleSec = document.createElement('div');
+  styleSec.className = 'u-section';
+  styleSec.innerHTML = '<div class="u-section-head"><span>Inline Style (CSS)</span></div>';
+  const styleBody = document.createElement('div');
+  styleBody.className = 'u-section-body';
+
+  for (const [cssProp, , , ph] of UI_STYLE_FIELDS) {
+    const row = document.createElement('div');
+    row.className = 'u-prop-row';
+    const lbl = document.createElement('span');
+    lbl.className = 'u-prop-key';
+    lbl.textContent = cssProp;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.placeholder = ph;
+    inp.value = el.style.getPropertyValue(cssProp) || '';
+    inp.addEventListener('input', () => {
+      const val = inp.value.trim();
+      const pEl = getPreviewElByIdx(item.idx);
+      if (val) {
+        el.style.setProperty(cssProp, val);
+        pEl?.style.setProperty(cssProp, val);
+      } else {
+        el.style.removeProperty(cssProp);
+        pEl?.style.removeProperty(cssProp);
+      }
+      if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
+      setUiDirty(true);
+      setTimeout(updateUiHighlightOverlay, 0);
+    });
+    row.append(lbl, inp);
+    styleBody.appendChild(row);
+  }
+  styleSec.appendChild(styleBody);
+  container.appendChild(styleSec);
+
+  // Other HTML attributes
+  const skipAttrs = new Set(['id', 'class', 'hidden', 'style', 'data-ui-idx']);
+  const otherAttrs = Array.from(el.attributes).filter((a) => !skipAttrs.has(a.name));
+  const attrSec = document.createElement('div');
+  attrSec.className = 'u-section';
+  attrSec.innerHTML = `<div class="u-section-head"><span>Attributes (${otherAttrs.length})</span></div>`;
+  const attrBody = document.createElement('div');
+  attrBody.className = 'u-section-body';
+  for (const attr of otherAttrs) {
+    const row = document.createElement('div');
+    row.className = 'u-prop-row';
+    const lbl = document.createElement('span');
+    lbl.className = 'u-prop-key';
+    lbl.textContent = attr.name;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.value = attr.value;
+    inp.addEventListener('input', () => {
+      el.setAttribute(attr.name, inp.value);
+      getPreviewElByIdx(item.idx)?.setAttribute(attr.name, inp.value);
+      setUiDirty(true);
+    });
+    row.append(lbl, inp);
+    attrBody.appendChild(row);
+  }
+  const addAttrRow = document.createElement('div');
+  addAttrRow.className = 'row';
+  addAttrRow.innerHTML = '<input type="text" id="ui-new-attr-name" placeholder="attr name" /><input type="text" id="ui-new-attr-val" placeholder="value" /><button type="button" id="ui-add-attr-btn">+</button>';
+  addAttrRow.querySelector('#ui-add-attr-btn').addEventListener('click', () => {
+    const k = addAttrRow.querySelector('#ui-new-attr-name').value.trim();
+    const v = addAttrRow.querySelector('#ui-new-attr-val').value;
+    if (!k) return;
+    el.setAttribute(k, v);
+    getPreviewElByIdx(item.idx)?.setAttribute(k, v);
+    setUiDirty(true);
+    renderUiElementInspector(item);
+  });
+  attrBody.appendChild(addAttrRow);
+  attrSec.appendChild(attrBody);
+  container.appendChild(attrSec);
+
+  // Save / Edit Raw buttons
+  const actSec = document.createElement('div');
+  actSec.className = 'u-section';
+  const actBody = document.createElement('div');
+  actBody.className = 'u-section-body';
+  const btnRow = document.createElement('div');
+  btnRow.className = 'btn-grid';
+  const saveBtn = document.createElement('button');
+  saveBtn.className = 'primary';
+  saveBtn.type = 'button';
+  saveBtn.textContent = 'Save HTML File';
+  saveBtn.addEventListener('click', saveUiHtmlFile);
+  const rawBtn = document.createElement('button');
+  rawBtn.type = 'button';
+  rawBtn.textContent = 'Open Raw Code';
+  rawBtn.addEventListener('click', () => openCodeFile(uiActiveHtmlPath));
+  btnRow.append(saveBtn, rawBtn);
+  actBody.appendChild(btnRow);
+  actSec.appendChild(actBody);
+  container.appendChild(actSec);
+
+  els.inspectorContent.innerHTML = '';
+  els.inspectorContent.appendChild(container);
+}
+
+async function openUiHtmlFile(relPath) {
+  try {
+    const res = await fetch(`/api/file/read?path=${encodeURIComponent(relPath)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not read HTML file');
+
+    uiActiveHtmlPath = data.path;
+    uiHasDoctype = /^\s*<!doctype\s+html/i.test(data.content);
+    uiSourceDoc = new DOMParser().parseFromString(data.content, 'text/html');
+    uiElementsList = buildUiElementsList(uiSourceDoc);
+    uiSelectedIdx = null;
+    setUiDirty(false);
+
+    els.uiFileSelect.value = data.path;
+    els.uiFilesList.querySelectorAll('.hier-item').forEach((r) => {
+      r.classList.toggle('active', r.dataset.uipath === data.path);
+    });
+    els.uiSelectedBadge.style.display = 'none';
+    els.uiEmptyOverlay.classList.add('hidden');
+
+    renderUiHierarchy();
+
+    els.uiPreviewFrame.onload = () => {
+      const fdoc = els.uiPreviewFrame.contentDocument;
+      if (fdoc) {
+        fdoc.addEventListener('click', (e) => {
+          const hit = e.target?.closest?.('[data-ui-idx]');
+          if (hit) {
+            e.preventDefault();
+            e.stopPropagation();
+            selectUiElement(Number(hit.getAttribute('data-ui-idx')));
+          }
+        }, true);
+        fdoc.addEventListener('scroll', updateUiHighlightOverlay, true);
+        els.uiPreviewFrame.contentWindow?.addEventListener('resize', updateUiHighlightOverlay);
+      }
+      if (uiSelectedIdx !== null) updateUiHighlightOverlay();
+    };
+    els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, data.path);
+    addLog('editor', 'info', `UI View opened ${data.path} (${uiElementsList.length} element(s))`);
+  } catch (err) {
+    addLog('editor', 'error', `UI View load failed: ${err.message}`);
+  }
+}
+
+async function saveUiHtmlFile() {
+  if (!uiActiveHtmlPath || !uiSourceDoc) return;
+  try {
+    const htmlOut = (uiHasDoctype ? '<!doctype html>\n' : '') + uiSourceDoc.documentElement.outerHTML;
+    const res = await fetch('/api/file/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: uiActiveHtmlPath, content: htmlOut }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save HTML');
+    setUiDirty(false);
+    addLog('editor', 'success', `Saved UI HTML → ${uiActiveHtmlPath} (${formatBytes(data.size)})`);
+  } catch (err) {
+    addLog('editor', 'error', `UI HTML save failed: ${err.message}`);
+  }
+}
+
+els.uiFileSelect.addEventListener('change', () => {
+  if (els.uiFileSelect.value) selectUiFile(els.uiFileSelect.value);
+});
+els.btnUiSave.addEventListener('click', saveUiHtmlFile);
+els.btnUiReload.addEventListener('click', async () => {
+  await loadUiFiles();
+  if (uiActiveHtmlPath) await openUiHtmlFile(uiActiveHtmlPath);
+});
+els.btnUiHighlight.addEventListener('click', () => {
+  uiHighlightEnabled = !uiHighlightEnabled;
+  els.btnUiHighlight.classList.toggle('active', uiHighlightEnabled);
+  updateUiHighlightOverlay();
+});
+
+function applyUiScale(pct) {
+  const clamped = Math.max(25, Math.min(200, Number(pct) || 100));
+  els.uiScale.value = clamped;
+  els.uiScaleVal.textContent = `${clamped}%`;
+  els.uiFrameShell.style.transform = clamped === 100 ? '' : `scale(${clamped / 100})`;
+}
+els.uiScale.addEventListener('input', () => applyUiScale(els.uiScale.value));
+els.uiScaleVal.addEventListener('dblclick', () => applyUiScale(100));
+document.querySelectorAll('.ui-aspect-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.uiAspect;
+    document.querySelectorAll('.ui-aspect-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    els.uiFrameShell.classList.remove('landscape', 'fill');
+    if (mode === 'landscape') els.uiFrameShell.classList.add('landscape');
+    if (mode === 'fill') els.uiFrameShell.classList.add('fill');
+    setTimeout(updateUiHighlightOverlay, 50);
+  });
+});
+
+// ============================================================
 // Code Editor
 // ============================================================
 function updateCodeGutter() {
@@ -1639,8 +2174,13 @@ async function loadProject(pathToLoad) {
     if (isPlaying) startPreview();
     selectedHierId = null;
     sceneLiveObjects = [];
+    uiActiveHtmlPath = null;
+    uiSourceDoc = null;
+    uiElementsList = [];
+    uiSelectedIdx = null;
+    setUiDirty(false);
     await discoverSceneData();
-    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles()]);
+    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles(), loadUiFiles()]);
 
     // Always show 3D Scene View and populate the scene asset combobox
     const models = fmTreeData?.models || [];

@@ -39,12 +39,13 @@
     <main class="workspace">
       <div class="panel-tabs">
         <div class="panel-tabs-left">
-          <button class="panel-tab active" data-view="scene" type="button">Scene</button>
-          <button class="panel-tab" data-view="game" type="button">Game</button>
           <button class="panel-tab" data-view="code" type="button">
             <span id="code-tab-label">Code</span>
             <span class="tab-dirty" id="code-dirty-dot" style="display:none;">●</span>
           </button>
+          <button class="panel-tab active" data-view="scene" type="button">Scene</button>
+          <button class="panel-tab" data-view="ui" type="button">UI</button>
+          <button class="panel-tab" data-view="game" type="button">Game</button>
         </div>
         <div class="panel-tabs-right">
           <span id="stage-project-name" style="color: var(--u-text-bright); font-size: 11px; font-weight: 600;">No project</span>
@@ -133,6 +134,64 @@
                   Load a project folder above and click <strong>Play</strong> to run it here.
                 </div>
                 <button id="btn-idle-play" class="primary" type="button">▶ Play Game</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- UI VIEW (VISUAL HTML / CSS EDITOR) -->
+        <section class="view-pane" id="view-ui">
+          <div class="sub-toolbar">
+            <div class="sub-group">
+              <select id="ui-file-select" title="Select HTML or CSS file" style="max-width:210px; height:20px;">
+                <option value="">— No UI files —</option>
+              </select>
+              <button class="btn-flat active ui-aspect-btn" data-ui-aspect="portrait" type="button">9:16</button>
+              <button class="btn-flat ui-aspect-btn" data-ui-aspect="landscape" type="button">16:9</button>
+              <button class="btn-flat ui-aspect-btn" data-ui-aspect="fill" type="button">Fill</button>
+            </div>
+            <div class="sub-group">
+              <span id="ui-selected-badge" class="badge info" style="display:none;"></span>
+              <label class="scene-speed-wrap" title="Scale UI preview (double-click % to reset to 100%)">
+                <span>Scale</span>
+                <input type="range" id="ui-scale" min="25" max="200" step="5" value="100" />
+                <span id="ui-scale-val" style="min-width:34px; text-align:right; cursor:pointer;">100%</span>
+              </label>
+              <div class="tb-divider" style="height:14px;"></div>
+              <button class="btn-flat active" id="btn-ui-highlight" type="button" title="Toggle selection highlight in preview">Highlight</button>
+              <button class="btn-flat" id="btn-ui-reload" type="button" title="Reload UI files from disk">↻</button>
+              <button class="primary" id="btn-ui-save" type="button" disabled style="height:20px;">Save HTML</button>
+            </div>
+          </div>
+
+          <div class="ui-layout">
+            <aside class="ui-sidebar">
+              <div class="ui-sidebar-pane ui-files-pane">
+                <div class="hierarchy-header">
+                  <span>HTML / CSS Files</span>
+                  <span id="ui-files-count" class="badge info">0</span>
+                </div>
+                <div class="hierarchy-list" id="ui-files-list">
+                  <div class="fm-empty" style="padding:10px 8px; font-size:11px;">No HTML/CSS files found.</div>
+                </div>
+              </div>
+              <div class="ui-sidebar-pane ui-hier-pane">
+                <div class="hierarchy-header">
+                  <span>UI Hierarchy</span>
+                  <span id="ui-hier-count" class="badge info">0</span>
+                </div>
+                <div class="hierarchy-list" id="ui-hier-list">
+                  <div class="fm-empty" style="padding:10px 8px; font-size:11px;">Select an HTML file to view its element tree.</div>
+                </div>
+              </div>
+            </aside>
+
+            <div class="stage-viewport ui-stage-viewport">
+              <div class="frame-shell" id="ui-frame-shell">
+                <iframe id="ui-preview-frame" sandbox="allow-same-origin" title="UI Visual Preview"></iframe>
+                <div class="ui-empty-overlay" id="ui-empty-overlay">
+                  <div>Select an <strong>.html</strong> file on the left to inspect & edit its UI elements.</div>
+                </div>
               </div>
             </div>
           </div>

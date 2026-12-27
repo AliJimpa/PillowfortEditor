@@ -693,6 +693,83 @@ button.toggle-on {
   line-height: 1.45;
 }
 
+/* ---- UI VISUAL EDITOR VIEW ---- */
+.ui-layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ui-sidebar {
+  width: 225px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--u-bg-panel);
+  border-right: 1px solid var(--u-border-dark);
+  min-height: 0;
+}
+
+.ui-sidebar-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ui-files-pane {
+  flex: 0 0 36%;
+  border-bottom: 1px solid var(--u-border-dark);
+}
+.ui-hier-pane {
+  flex: 1;
+}
+
+#ui-preview-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #fff;
+  display: block;
+}
+
+.ui-stage-viewport {
+  overflow: auto;
+}
+
+#ui-frame-shell {
+  transform-origin: center center;
+  transition: transform 0.06s ease-out;
+  flex-shrink: 0;
+}
+
+.ui-empty-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  text-align: center;
+  background: #1a1a1a;
+  color: var(--u-text-muted);
+  font-size: 12px;
+}
+.ui-empty-overlay.hidden {
+  display: none;
+}
+
+.ui-tag-id {
+  color: #f0c265;
+}
+.ui-tag-cls {
+  color: #89c4f8;
+  font-size: 10px;
+}
+.hier-item.active .ui-tag-id,
+.hier-item.active .ui-tag-cls {
+  color: rgba(255, 255, 255, 0.9);
+}
+
 /* ---- CODE EDITOR VIEW ---- */
 .code-editor-wrap {
   flex: 1;
