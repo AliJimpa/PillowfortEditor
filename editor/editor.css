@@ -195,6 +195,50 @@ input, textarea, pre, code, .selectable {
   background: var(--u-bg-btn-hover);
 }
 
+/* First-run empty state: only top toolbar visible until a project is loaded */
+.no-project-state {
+  display: none;
+  grid-area: welcome;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  background: var(--u-bg-deep);
+  color: var(--u-text-muted);
+}
+.no-project-state .np-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--u-text-bright);
+}
+.no-project-state .np-sub {
+  font-size: 12px;
+  max-width: 380px;
+  line-height: 1.5;
+}
+.editor-shell.no-project {
+  grid-template-rows: 38px 1fr !important;
+  grid-template-columns: 1fr !important;
+  grid-template-areas:
+    "toolbar"
+    "welcome" !important;
+}
+.editor-shell.no-project.layout-compact {
+  grid-template-rows: 30px 1fr !important;
+}
+.editor-shell.no-project .workspace,
+.editor-shell.no-project .inspector-dock,
+.editor-shell.no-project .bottom-dock,
+.editor-shell.no-project .splitter-v,
+.editor-shell.no-project .splitter-h {
+  display: none !important;
+}
+.editor-shell.no-project .no-project-state {
+  display: flex;
+}
+
 /* Splitters */
 .splitter-v {
   grid-area: vsplit;

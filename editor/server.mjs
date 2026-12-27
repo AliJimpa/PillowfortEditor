@@ -16,7 +16,7 @@ const DEFAULT_PROJECT_PATH = path.resolve(__dirname, '..');
 
 const cliPathArg = process.argv[2] && !process.argv[2].startsWith('--')
   ? path.resolve(process.argv[2])
-  : DEFAULT_PROJECT_PATH;
+  : null;
 
 const IS_WIN = process.platform === 'win32';
 
@@ -129,6 +129,9 @@ function toPosix(p) {
 }
 
 function resolveSafeProjectPath(relInput) {
+  if (!activeProjectPath) {
+    throw new Error('No project loaded');
+  }
   const rel = String(relInput || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const root = path.resolve(activeProjectPath);
   const target = path.resolve(root, rel);
@@ -280,9 +283,9 @@ function listProjectFiles({ dir = '', category = 'all', q = '', showHidden = fal
 }
 
 // Runtime server state
-let activeProjectPath = fs.existsSync(cliPathArg) && fs.statSync(cliPathArg).isDirectory()
+let activeProjectPath = cliPathArg && fs.existsSync(cliPathArg) && fs.statSync(cliPathArg).isDirectory()
   ? cliPathArg
-  : DEFAULT_PROJECT_PATH;
+  : null;
 let activeBuildProcess = null;
 let activeBuildCancelled = false;
 let isBuilding = false;
@@ -1177,6 +1180,11 @@ function servePreview(req, res, pathname) {
     return;
   }
 
+  if (!activeProjectPath) {
+    res.writeHead(404);
+    res.end('No project loaded');
+    return;
+  }
   const relRaw = decodeURIComponent(pathname.replace(/^\/preview\/?/, ''));
   const entry = findEntryHtml(activeProjectPath) || 'index.html';
   let relPath = relRaw || entry;
@@ -1283,7 +1291,7 @@ function browseFolderNative() {
     '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
     "$dlg.Description = 'Select your web game project folder'",
     '$dlg.ShowNewFolderButton = $false',
-    `if (Test-Path '${activeProjectPath.replace(/'/g, "''")}') { $dlg.SelectedPath = '${activeProjectPath.replace(/'/g, "''")}' }`,
+    ...(activeProjectPath ? [`if (Test-Path '${activeProjectPath.replace(/'/g, "''")}') { $dlg.SelectedPath = '${activeProjectPath.replace(/'/g, "''")}' }`] : []),
     'if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }',
   ].join('; ');
 
@@ -2500,18 +2508,18 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/info') {
       sendJson(res, 200, {
-        defaultProjectPath: activeProjectPath,
+        defaultProjectPath: activeProjectPath || null,
         isBuilding,
         lastArtifactPath,
         platform: process.platform,
         tsLiveMode,
-        tsEntry: findTsEntry(activeProjectPath),
+        tsEntry: activeProjectPath ? findTsEntry(activeProjectPath) : null,
       });
       return;
     }
 
     if (req.method === 'GET' && pathname === '/api/toolchain') {
-      const projectPath = reqUrl.searchParams.get('projectPath') || activeProjectPath;
+      const projectPath = reqUrl.searchParams.get('projectPath') || activeProjectPath || DEFAULT_PROJECT_PATH;
       const toolchain = await detectToolchain(projectPath);
       sendJson(res, 200, toolchain);
       return;
@@ -2706,7 +2714,7 @@ export function startServer(port = initialPort, options = {}) {
           if (bindHost === '0.0.0.0') {
             console.log(`  LAN:     Enabled (listening on all interfaces, port ${tryPort})`);
           }
-          console.log(`  Project: ${activeProjectPath}`);
+          console.log(`  Project: ${activeProjectPath || '(none — open a project folder in the editor)'}`);
           console.log('==============================================');
           console.log('Press Ctrl+C to stop.');
         }

@@ -9,6 +9,7 @@ const els = {
 
   projectPath: document.getElementById('project-path'),
   btnBrowse: document.getElementById('btn-browse'),
+  btnWelcomeBrowse: document.getElementById('btn-welcome-browse'),
   btnLoad: document.getElementById('btn-load'),
   btnPlay: document.getElementById('btn-play'),
   btnIdlePlay: document.getElementById('btn-idle-play'),
@@ -4804,6 +4805,11 @@ async function loadProject(pathToLoad) {
 
     currentProject = data;
     els.projectPath.value = data.path;
+    els.editorShell?.classList.remove('no-project');
+    els.btnPlay.disabled = false;
+    els.btnOpenProject.disabled = false;
+    els.btnBuildTop.disabled = false;
+    setTimeout(() => sceneViewer?.resize?.(), 0);
     els.stageName.textContent = data.name;
     els.stageEntry.style.display = 'inline-block';
     els.stageEntry.className = data.entryHtml ? 'badge ok' : 'badge bad';
@@ -5417,9 +5423,14 @@ evt.addEventListener('buildDone', async (e) => {
     if (info.defaultProjectPath) {
       els.projectPath.value = info.defaultProjectPath;
       await loadProject(info.defaultProjectPath);
+    } else {
+      els.projectPath.value = '';
+      els.editorShell?.classList.add('no-project');
     }
     setBuildingUi(Boolean(info.isBuilding));
   } catch (err) {
     addLog('editor', 'error', `Failed to connect to local server: ${err.message}`);
   }
 })();
+
+els.btnWelcomeBrowse?.addEventListener('click', () => els.btnBrowse?.click());

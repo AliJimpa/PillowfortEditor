@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/editor/editor.css" />
 </head>
 <body>
-  <div class="editor-shell" id="editor-shell">
+  <div class="editor-shell no-project" id="editor-shell">
     <!-- TOP TOOLBAR -->
     <header class="toolbar">
       <div class="tb-group tb-project">
@@ -17,14 +17,14 @@
           <span>Pillowfort Editor</span>
           <span class="brand-dot" id="server-dot" title="Local server connected"></span>
         </div>
-        <input type="text" id="project-path" class="path-input" placeholder="Project folder path…" />
+        <input type="text" id="project-path" class="path-input" placeholder="Select or paste project folder path…" />
         <button id="btn-browse" type="button" title="Browse folder">Browse…</button>
         <button id="btn-load" type="button">Load</button>
       </div>
 
       <div class="tb-group">
         <div class="transport-bar">
-          <button id="btn-play" type="button" title="Play game preview">▶ Play</button>
+          <button id="btn-play" type="button" disabled title="Play game preview">▶ Play</button>
           <button id="btn-reload" type="button" disabled title="Reload game preview">↻</button>
           <button id="btn-stop" type="button" disabled title="Stop game preview">■ Stop</button>
         </div>
@@ -38,10 +38,18 @@
           <option value="wide">Layout: Wide</option>
           <option value="left-dock">Layout: Left Dock</option>
         </select>
-        <button id="btn-open-project" type="button" title="Open project folder in Explorer">Folder</button>
-        <button id="btn-build-top" class="primary" type="button">Build Android</button>
+        <button id="btn-open-project" type="button" disabled title="Open project folder in Explorer">Folder</button>
+        <button id="btn-build-top" class="primary" type="button" disabled>Build Android</button>
       </div>
     </header>
+
+    <!-- FIRST-RUN EMPTY STATE (shown until a project is loaded) -->
+    <div class="no-project-state" id="no-project-state">
+      <img src="/editor/icon.svg" alt="Pillowfort Editor" width="64" height="64" />
+      <div class="np-title">Pillowfort Editor</div>
+      <div class="np-sub">No project loaded yet. Click <strong>Browse…</strong> or paste a project folder path in the toolbar above and press <strong>Load</strong>.</div>
+      <button id="btn-welcome-browse" class="primary" type="button">Browse Project Folder…</button>
+    </div>
 
     <!-- CENTER WORKSPACE: SCENE / GAME / CODE -->
     <main class="workspace">
