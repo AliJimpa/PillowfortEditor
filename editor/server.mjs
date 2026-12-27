@@ -288,6 +288,7 @@ let activeBuildCancelled = false;
 let isBuilding = false;
 let lastArtifactPath = null;
 let tsLiveMode = false;
+let customBrowseFolder = null;
 const sseClients = new Set();
 
 function sendJson(res, status, data) {
@@ -2517,7 +2518,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/browse') {
-      const result = await browseFolderNative();
+      const result = customBrowseFolder
+        ? await customBrowseFolder(activeProjectPath)
+        : await browseFolderNative();
       sendJson(res, 200, result);
       return;
     }
@@ -2671,33 +2674,54 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-function startServer(port) {
-  server.once('error', (err) => {
-    if (err.code === 'EADDRINUSE' && port < 4210) {
-      startServer(port + 1);
-    } else {
-      console.error('Failed to start Local Game Editor:', err);
-      process.exit(1);
-    }
-  });
-  const bindHost = process.argv.includes('--lan') ? '0.0.0.0' : '127.0.0.1';
-  server.listen(port, bindHost, () => {
-    const url = `http://127.0.0.1:${port}`;
-    console.log('');
-    console.log('==============================================');
-    console.log('  Local Web Game Editor (Play + Android Build)');
-    console.log(`  URL:     ${url}`);
-    if (bindHost === '0.0.0.0') {
-      console.log(`  LAN:     Enabled (listening on all interfaces, port ${port})`);
-    }
-    console.log(`  Project: ${activeProjectPath}`);
-    console.log('==============================================');
-    console.log('Press Ctrl+C to stop.');
-    if (process.argv.includes('--open')) {
-      if (IS_WIN) spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
-    }
+export function startServer(port = initialPort, options = {}) {
+  if (typeof options.browseFolder === 'function') {
+    customBrowseFolder = options.browseFolder;
+  }
+  if (options.projectPath && fs.existsSync(options.projectPath) && fs.statSync(options.projectPath).isDirectory()) {
+    activeProjectPath = path.resolve(options.projectPath);
+  }
+  const shouldOpen = options.openBrowser ?? process.argv.includes('--open');
+  const bindHost = (options.lan ?? process.argv.includes('--lan')) ? '0.0.0.0' : '127.0.0.1';
+
+  return new Promise((resolve, reject) => {
+    const attempt = (tryPort) => {
+      const onError = (err) => {
+        if (err.code === 'EADDRINUSE' && tryPort < 4210) {
+          attempt(tryPort + 1);
+        } else {
+          if (!options.silent) console.error('Failed to start Local Game Editor:', err);
+          reject(err);
+        }
+      };
+      server.once('error', onError);
+      server.listen(tryPort, bindHost, () => {
+        server.removeListener('error', onError);
+        const url = `http://127.0.0.1:${tryPort}`;
+        if (!options.silent) {
+          console.log('');
+          console.log('==============================================');
+          console.log('  Pillowfort Editor (Play + Android Build)');
+          console.log(`  URL:     ${url}`);
+          if (bindHost === '0.0.0.0') {
+            console.log(`  LAN:     Enabled (listening on all interfaces, port ${tryPort})`);
+          }
+          console.log(`  Project: ${activeProjectPath}`);
+          console.log('==============================================');
+          console.log('Press Ctrl+C to stop.');
+        }
+        if (shouldOpen && IS_WIN) {
+          spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+        }
+        resolve({ server, port: tryPort, url });
+      });
+    };
+    attempt(port);
   });
 }
 
 const initialPort = Number(process.env.PORT) || 4173;
-startServer(initialPort);
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isDirectRun) {
+  startServer(initialPort).catch(() => process.exit(1));
+}
