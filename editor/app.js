@@ -92,6 +92,21 @@ const els = {
   codeFnOverlay: document.getElementById('code-fn-overlay'),
   codeHighlight: document.getElementById('code-highlight'),
 
+  uiLayout: document.getElementById('ui-layout'),
+  uiStageViewport: document.getElementById('ui-stage-viewport'),
+  uiSplitHandle: document.getElementById('ui-split-handle'),
+  uiSourcePane: document.getElementById('ui-source-pane'),
+  uiSourceInfo: document.getElementById('ui-source-info'),
+  uiSourceStatus: document.getElementById('ui-source-status'),
+  uiSourceGutter: document.getElementById('ui-source-gutter'),
+  uiSourceHighlight: document.getElementById('ui-source-highlight'),
+  uiHtmlEditor: document.getElementById('ui-html-editor'),
+  btnUiFormat: document.getElementById('btn-ui-format'),
+  btnUiApplyHtml: document.getElementById('btn-ui-apply-html'),
+  btnUiShowHead: document.getElementById('btn-ui-show-head'),
+  uiHierSearch: document.getElementById('ui-hier-search'),
+  uiAddTagSelect: document.getElementById('ui-add-tag-select'),
+  btnUiAddTag: document.getElementById('btn-ui-add-tag'),
   uiFileSelect: document.getElementById('ui-file-select'),
   uiFilesCount: document.getElementById('ui-files-count'),
   uiFilesList: document.getElementById('ui-files-list'),
@@ -1524,18 +1539,32 @@ let uiProjectImages = []; // [{ path, name }]
 let uiActiveHtmlPath = null;
 let uiHasDoctype = true;
 let uiSourceDoc = null;
-let uiElementsList = []; // [{ idx, el, depth, label }]
+let uiElementsList = []; // [{ idx, el, depth, label, section, isVisual }]
 let uiSelectedIdx = null;
 let uiHoverIdx = null;
 let uiHighlightEnabled = true;
 let uiDirty = false;
+let uiViewMode = 'split'; // 'design' | 'split' | 'html'
+let uiShowHead = true;
+let uiHierFilter = '';
+let uiSourceSyncTimer = null;
+let uiSourceHasPendingEdit = false;
+let uiSuppressSourceSync = false;
 const uiUndoStack = [];
 const uiRedoStack = [];
 let uiLastSnapshot = null;
 let uiSnapTimer = null;
 let uiRestoringHistory = false;
 
-const UI_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'NOSCRIPT', 'TEMPLATE']);
+const UI_NON_VISUAL_TAGS = new Set(['HTML', 'HEAD', 'SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'BASE', 'NOSCRIPT', 'TEMPLATE']);
+const UI_HEAD_INSERT_TAGS = new Set(['style', 'script', 'link', 'meta', 'title', 'base']);
+const UI_VOID_TAGS = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR']);
+const UI_COMMON_TAGS = [
+  'div', 'span', 'p', 'section', 'header', 'footer', 'main', 'nav', 'article', 'aside',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'button', 'a', 'img', 'canvas', 'svg', 'path',
+  'input', 'textarea', 'select', 'option', 'label', 'form', 'ul', 'ol', 'li', 'table',
+  'style', 'script', 'link', 'meta', 'title',
+];
 const UI_ENUM_STYLES = {
   position: ['', 'static', 'relative', 'absolute', 'fixed', 'sticky'],
   display: ['', 'block', 'inline-block', 'flex', 'inline-flex', 'grid', 'none'],
@@ -1595,6 +1624,248 @@ function serializeUiHtml() {
   return (uiHasDoctype ? '<!doctype html>\n' : '') + uiSourceDoc.documentElement.outerHTML;
 }
 
+function setUiSourceStatus(message = '', kind = '') {
+  if (!els.uiSourceStatus) return;
+  if (!message) {
+    els.uiSourceStatus.style.display = 'none';
+    els.uiSourceStatus.textContent = '';
+    els.uiSourceStatus.className = 'ui-source-status';
+    return;
+  }
+  els.uiSourceStatus.style.display = 'block';
+  els.uiSourceStatus.textContent = message;
+  els.uiSourceStatus.className = `ui-source-status${kind ? ` ${kind}` : ''}`;
+}
+
+function formatHtmlSource(rawHtml) {
+  const src = String(rawHtml || '').replace(/\r\n/g, '\n').trim();
+  if (!src) return '';
+  // Protect raw text blocks (<script>, <style>, <pre>, <textarea>) and comments
+  const tokens = [];
+  const rawBlockRe = /(<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<pre\b[^>]*>[\s\S]*?<\/pre>|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<!doctype[^>]*>|<\/?[a-zA-Z][\w:-]*(?:\s[^<>]*?)?\/?>)/gi;
+  let last = 0;
+  let m;
+  while ((m = rawBlockRe.exec(src)) !== null) {
+    if (m.index > last) {
+      const txt = src.slice(last, m.index).trim();
+      if (txt) tokens.push({ type: 'text', value: txt });
+    }
+    tokens.push({ type: 'tag', value: m[0] });
+    last = rawBlockRe.lastIndex;
+  }
+  if (last < src.length) {
+    const txt = src.slice(last).trim();
+    if (txt) tokens.push({ type: 'text', value: txt });
+  }
+
+  const lines = [];
+  let indent = 0;
+  const pad = () => '  '.repeat(Math.max(0, indent));
+  const voidRe = /^<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b/i;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.type === 'text') {
+      lines.push(`${pad()}${tok.value}`);
+      continue;
+    }
+    const v = tok.value;
+    if (/^<!doctype/i.test(v) || /^<!--/.test(v)) {
+      lines.push(`${pad()}${v}`);
+    } else if (/^<\/[a-zA-Z]/.test(v)) {
+      indent = Math.max(0, indent - 1);
+      lines.push(`${pad()}${v}`);
+    } else if (/^<(script|style|pre|textarea)\b/i.test(v)) {
+      lines.push(`${pad()}${v}`);
+    } else if (/\/>$/.test(v) || voidRe.test(v)) {
+      lines.push(`${pad()}${v}`);
+    } else {
+      // Keep tiny single-text elements like <title>Hi</title> or <button>Go</button> on one line
+      const next = tokens[i + 1];
+      const close = tokens[i + 2];
+      const openName = (v.match(/^<([a-zA-Z][\w:-]*)/) || [])[1]?.toLowerCase();
+      if (
+        openName &&
+        next?.type === 'text' &&
+        !next.value.includes('\n') &&
+        next.value.length <= 64 &&
+        close?.type === 'tag' &&
+        close.value.toLowerCase() === `</${openName}>`
+      ) {
+        lines.push(`${pad()}${v}${next.value}${close.value}`);
+        i += 2;
+      } else {
+        lines.push(`${pad()}${v}`);
+        indent++;
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+function renderUiSourceDecorations() {
+  if (!els.uiHtmlEditor || !els.uiSourceHighlight || !els.uiSourceGutter) return;
+  const text = els.uiHtmlEditor.value;
+  const lineCount = text.split('\n').length;
+  if (text.length <= 250_000) {
+    els.uiSourceHighlight.innerHTML = highlightCodeHtml(text, uiActiveHtmlPath || 'index.html');
+    els.uiHtmlEditor.style.color = 'transparent';
+    els.uiHtmlEditor.style.webkitTextFillColor = 'transparent';
+  } else {
+    els.uiSourceHighlight.textContent = '';
+    els.uiHtmlEditor.style.color = '#dcdcdc';
+    els.uiHtmlEditor.style.webkitTextFillColor = '#dcdcdc';
+  }
+  const gutterParts = [];
+  for (let i = 1; i <= lineCount; i++) {
+    gutterParts.push(`<div class="code-gutter-ln">${i}</div>`);
+  }
+  els.uiSourceGutter.innerHTML = gutterParts.join('');
+  if (els.uiSourceInfo) {
+    els.uiSourceInfo.textContent = `${lineCount} lines · ${uiElementsList.length} tags`;
+  }
+  syncUiSourceScroll();
+}
+
+function syncUiSourceScroll() {
+  if (!els.uiHtmlEditor) return;
+  const top = els.uiHtmlEditor.scrollTop;
+  const left = els.uiHtmlEditor.scrollLeft;
+  if (els.uiSourceHighlight) {
+    els.uiSourceHighlight.style.transform = `translate(${-left}px, ${-top}px)`;
+  }
+  if (els.uiSourceGutter) {
+    els.uiSourceGutter.scrollTop = top;
+  }
+}
+
+function syncUiSourceEditorFromDoc(force = false) {
+  if (!els.uiHtmlEditor || !uiSourceDoc) return;
+  if (uiSuppressSourceSync && !force) return;
+  if (!force && document.activeElement === els.uiHtmlEditor && uiSourceHasPendingEdit) return;
+  const html = serializeUiHtml();
+  if (els.uiHtmlEditor.value !== html) {
+    const prevTop = els.uiHtmlEditor.scrollTop;
+    const prevLeft = els.uiHtmlEditor.scrollLeft;
+    els.uiHtmlEditor.value = html;
+    els.uiHtmlEditor.scrollTop = prevTop;
+    els.uiHtmlEditor.scrollLeft = prevLeft;
+  }
+  uiSourceHasPendingEdit = false;
+  renderUiSourceDecorations();
+}
+
+function jumpUiSourceToElement(el) {
+  if (!el || !els.uiHtmlEditor || !els.uiHtmlEditor.value) return;
+  const text = els.uiHtmlEditor.value;
+  const tag = el.tagName.toLowerCase();
+  const candidates = [];
+  if (el.id) {
+    candidates.push(new RegExp(`<${tag}[^>]*\\bid\\s*=\\s*["']${el.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'i'));
+  }
+  const srcAttr = el.getAttribute?.('src');
+  if (srcAttr) {
+    candidates.push(new RegExp(`<${tag}[^>]*\\bsrc\\s*=\\s*["']${srcAttr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'i'));
+  }
+  const hrefAttr = el.getAttribute?.('href');
+  if (hrefAttr) {
+    candidates.push(new RegExp(`<${tag}[^>]*\\bhref\\s*=\\s*["']${hrefAttr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'i'));
+  }
+  const cls = el.getAttribute?.('class')?.trim();
+  if (cls) {
+    const firstCls = cls.split(/\s+/)[0];
+    candidates.push(new RegExp(`<${tag}[^>]*\\bclass\\s*=\\s*["'][^"']*\\b${firstCls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
+  }
+  if (el.tagName === 'TITLE' || el.tagName === 'HEAD' || el.tagName === 'BODY') {
+    candidates.push(new RegExp(`<${tag}\\b`, 'i'));
+  }
+  let matchIdx = -1;
+  for (const re of candidates) {
+    const m = re.exec(text);
+    if (m) {
+      matchIdx = m.index;
+      break;
+    }
+  }
+  if (matchIdx < 0) return;
+  const lineIdx = text.slice(0, matchIdx).split('\n').length - 1;
+  const targetScrollTop = Math.max(0, lineIdx * 18 - els.uiHtmlEditor.clientHeight * 0.3);
+  els.uiHtmlEditor.scrollTop = targetScrollTop;
+  syncUiSourceScroll();
+}
+
+function applyUiRawHtml({ silent = false } = {}) {
+  if (!uiActiveHtmlPath || !els.uiHtmlEditor) return false;
+  const raw = els.uiHtmlEditor.value;
+  try {
+    const hasDoctype = /^\s*<!doctype\s+html/i.test(raw);
+    const parsed = new DOMParser().parseFromString(raw, 'text/html');
+    if (!parsed || !parsed.documentElement) {
+      throw new Error('Could not parse HTML document.');
+    }
+    const prevSelectedLabel = uiSelectedIdx !== null ? uiElementsList.find((x) => x.idx === uiSelectedIdx)?.label : null;
+    uiHasDoctype = hasDoctype;
+    uiSourceDoc = parsed;
+    uiElementsList = buildUiElementsList(uiSourceDoc);
+    uiSourceHasPendingEdit = false;
+
+    let nextIdx = null;
+    if (prevSelectedLabel) {
+      const same = uiElementsList.find((x) => x.label === prevSelectedLabel);
+      if (same) nextIdx = same.idx;
+    }
+    uiSelectedIdx = nextIdx;
+    renderUiHierarchy();
+    uiSuppressSourceSync = true;
+    try {
+      els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, uiActiveHtmlPath);
+      setUiDirty(true);
+    } finally {
+      uiSuppressSourceSync = false;
+    }
+    if (els.uiSourceInfo) {
+      const lineCount = raw.split('\n').length;
+      els.uiSourceInfo.textContent = `${lineCount} lines · ${uiElementsList.length} tags`;
+    }
+    if (nextIdx !== null) {
+      const selItem = uiElementsList.find((x) => x.idx === nextIdx);
+      if (selItem) {
+        els.uiSelectedBadge.style.display = 'inline-block';
+        els.uiSelectedBadge.textContent = selItem.label;
+      }
+    } else {
+      els.uiSelectedBadge.style.display = 'none';
+    }
+    setUiSourceStatus(silent ? '' : 'HTML applied to Preview & Hierarchy.', silent ? '' : 'ok');
+    if (!silent) {
+      setTimeout(() => setUiSourceStatus(''), 1800);
+      addLog('editor', 'info', `Applied raw HTML to ${uiActiveHtmlPath} (${uiElementsList.length} tag(s))`);
+    }
+    return true;
+  } catch (err) {
+    setUiSourceStatus(`HTML error: ${err.message}`, 'error');
+    addLog('editor', 'error', `HTML apply failed: ${err.message}`);
+    return false;
+  }
+}
+
+function setUiViewMode(mode) {
+  uiViewMode = mode === 'design' || mode === 'html' ? mode : 'split';
+  if (els.uiLayout) {
+    els.uiLayout.classList.remove('mode-design', 'mode-split', 'mode-html');
+    els.uiLayout.classList.add(`mode-${uiViewMode}`);
+  }
+  document.querySelectorAll('.ui-mode-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.uiMode === uiViewMode);
+  });
+  if (uiViewMode !== 'design') {
+    syncUiSourceEditorFromDoc(false);
+  }
+  if (uiViewMode !== 'html') {
+    setTimeout(updateUiHighlightOverlay, 50);
+  }
+}
+
 function updateUiUndoButtons() {
   if (!els.btnUiUndo || !els.btnUiRedo) return;
   els.btnUiUndo.disabled = uiUndoStack.length === 0;
@@ -1641,6 +1912,7 @@ function applyUiSnapshot(snap) {
     const nextIdx = snap.selectedIdx !== null && snap.selectedIdx < uiElementsList.length ? snap.selectedIdx : null;
     uiSelectedIdx = nextIdx;
     renderUiHierarchy();
+    syncUiSourceEditorFromDoc(true);
     els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, uiActiveHtmlPath);
     if (nextIdx !== null && uiElementsList[nextIdx]) {
       renderUiElementInspector(uiElementsList[nextIdx]);
@@ -1675,9 +1947,12 @@ function redoUi() {
 
 function setUiDirty(dirty) {
   uiDirty = dirty;
-  els.btnUiSave.disabled = !uiActiveHtmlPath || !dirty;
-  els.btnUiSave.textContent = dirty ? 'Save HTML *' : 'Save HTML';
-  if (dirty && !uiRestoringHistory) scheduleUiSnapshot();
+  els.btnUiSave.disabled = !uiActiveHtmlPath || (!dirty && !uiSourceHasPendingEdit);
+  els.btnUiSave.textContent = dirty || uiSourceHasPendingEdit ? 'Save HTML *' : 'Save HTML';
+  if (dirty && !uiRestoringHistory) {
+    scheduleUiSnapshot();
+    if (!uiSuppressSourceSync) syncUiSourceEditorFromDoc(false);
+  }
 }
 
 function getUiElementLabel(el) {
@@ -1759,31 +2034,80 @@ function selectUiFile(relPath) {
 function buildUiElementsList(doc) {
   const list = [];
   let idx = 0;
-  function walk(node, depth) {
+  function walk(node, depth, section) {
     if (!node || node.nodeType !== 1) return;
-    if (UI_SKIP_TAGS.has(node.tagName)) return;
-    list.push({ idx, el: node, depth, label: getUiElementLabel(node) });
+    const isVisual = section === 'body' && !UI_NON_VISUAL_TAGS.has(node.tagName);
+    list.push({
+      idx,
+      el: node,
+      depth,
+      section,
+      isVisual,
+      label: getUiElementLabel(node),
+    });
     idx++;
     for (const child of node.children || []) {
-      walk(child, depth + 1);
+      walk(child, depth + 1, section);
     }
   }
-  if (doc.body) walk(doc.body, 0);
+  if (doc.head) walk(doc.head, 0, 'head');
+  if (doc.body) walk(doc.body, 0, 'body');
   return list;
+}
+
+function getUiElementSnippet(el) {
+  const tag = el.tagName;
+  if (tag === 'META') {
+    return el.getAttribute('charset')
+      ? `charset=${el.getAttribute('charset')}`
+      : (el.getAttribute('name') || el.getAttribute('property') || el.getAttribute('http-equiv') || '');
+  }
+  if (tag === 'LINK') {
+    const rel = el.getAttribute('rel') || '';
+    const href = el.getAttribute('href') || '';
+    return href ? `${rel} ${href.split('/').pop()}` : rel;
+  }
+  if (tag === 'SCRIPT') {
+    const src = el.getAttribute('src');
+    return src ? src.split('/').pop() : 'inline';
+  }
+  if (tag === 'STYLE') {
+    return `${(el.textContent || '').trim().length}c`;
+  }
+  if (tag === 'IMG') {
+    return (el.getAttribute('src') || '').split('/').pop() || '';
+  }
+  if (el.children.length === 0) {
+    const txt = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    return txt ? txt.slice(0, 22) : '';
+  }
+  return '';
 }
 
 function buildPreviewSrcdoc(sourceDoc, htmlPath) {
   const clone = sourceDoc.documentElement.cloneNode(true);
-  // Tag elements inside preview clone ONLY (never mutate uiSourceDoc with data-ui-idx)
-  let idx = 0;
-  function tagClone(node) {
-    if (!node || node.nodeType !== 1) return;
-    if (UI_SKIP_TAGS.has(node.tagName)) return;
-    node.setAttribute('data-ui-idx', String(idx++));
-    for (const child of node.children || []) tagClone(child);
+
+  // Map source body elements -> exact uiElementsList idx BEFORE removing <script> tags,
+  // walking sourceDoc.body and cloneBody in lockstep so indices can NEVER drift.
+  const idxMap = new Map();
+  for (const item of uiElementsList) {
+    if (item.section === 'body') idxMap.set(item.el, item.idx);
+  }
+  function tagCloneLockstep(srcNode, cloneNode) {
+    if (!srcNode || !cloneNode || srcNode.nodeType !== 1 || cloneNode.nodeType !== 1) return;
+    const mappedIdx = idxMap.get(srcNode);
+    if (mappedIdx !== undefined && !UI_NON_VISUAL_TAGS.has(srcNode.tagName)) {
+      cloneNode.setAttribute('data-ui-idx', String(mappedIdx));
+    }
+    const srcChildren = srcNode.children || [];
+    const cloneChildren = cloneNode.children || [];
+    const len = Math.min(srcChildren.length, cloneChildren.length);
+    for (let i = 0; i < len; i++) {
+      tagCloneLockstep(srcChildren[i], cloneChildren[i]);
+    }
   }
   const cloneBody = clone.querySelector('body');
-  if (cloneBody) tagClone(cloneBody);
+  if (sourceDoc.body && cloneBody) tagCloneLockstep(sourceDoc.body, cloneBody);
 
   // Inject <base> so relative CSS & image paths load cleanly from /preview/
   const slashIdx = htmlPath.lastIndexOf('/');
@@ -1804,29 +2128,69 @@ function buildPreviewSrcdoc(sourceDoc, htmlPath) {
 }
 
 function renderUiHierarchy() {
-  els.uiHierCount.textContent = uiElementsList.length;
+  const q = uiHierFilter.trim().toLowerCase();
+  const visible = uiElementsList.filter((item) => {
+    if (item.section === 'head' && !uiShowHead) return false;
+    if (!q) return true;
+    if (item.label.toLowerCase().includes(q)) return true;
+    if (getUiElementSnippet(item.el).toLowerCase().includes(q)) return true;
+    for (const a of item.el.attributes || []) {
+      if (a.name.toLowerCase().includes(q) || a.value.toLowerCase().includes(q)) return true;
+    }
+    return false;
+  });
+
+  els.uiHierCount.textContent = q ? `${visible.length}/${uiElementsList.length}` : String(visible.length);
   els.uiHierList.innerHTML = '';
-  if (uiElementsList.length === 0) {
-    els.uiHierList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No HTML elements found.</div>';
+  if (visible.length === 0) {
+    els.uiHierList.innerHTML = `<div class="fm-empty" style="padding:10px 8px; font-size:11px;">${q ? 'No matching HTML commands.' : 'No HTML elements found.'}</div>`;
     return;
   }
 
-  for (const item of uiElementsList) {
-    const row = document.createElement('div');
-    const isHidden = item.el.hasAttribute('hidden');
-    row.className = `hier-item${uiSelectedIdx === item.idx ? ' active' : ''}${isHidden ? ' hier-hidden' : ''}`;
-    row.dataset.uiidx = String(item.idx);
-    row.style.paddingLeft = `${8 + Math.min(8, item.depth) * 11}px`;
-    const tag = item.el.tagName.toLowerCase();
-    const isImg = item.el.tagName === 'IMG';
-    const glyphHtml = isImg ? '<span class="hier-icon" style="color:#e89cd2;">▣</span>' : '';
-    const idHtml = item.el.id ? `<span class="ui-tag-id">#${escapeHtml(item.el.id)}</span>` : '';
-    const clsHtml = item.el.classList?.length ? ` <span class="ui-tag-cls">.${escapeHtml(Array.from(item.el.classList).slice(0, 2).join('.'))}</span>` : '';
-    const hidBadge = isHidden ? '<span class="hier-sub">hidden</span>' : '';
-    row.innerHTML = `${glyphHtml}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tag)}${idHtml}${clsHtml}</span>${hidBadge}`;
-    row.addEventListener('click', () => selectUiElement(item.idx));
-    els.uiHierList.appendChild(row);
-  }
+  const headItems = visible.filter((x) => x.section === 'head');
+  const bodyItems = visible.filter((x) => x.section === 'body');
+
+  const appendSection = (label, items, isHead) => {
+    if (items.length === 0) return;
+    const hdr = document.createElement('div');
+    hdr.className = `ui-hier-section-label${isHead ? ' is-head' : ''}`;
+    hdr.innerHTML = `<span>${escapeHtml(label)}</span><span>${items.length}</span>`;
+    els.uiHierList.appendChild(hdr);
+
+    for (const item of items) {
+      const row = document.createElement('div');
+      const isHidden = item.el.hasAttribute('hidden');
+      const isNonVisual = !item.isVisual && item.el.tagName !== 'BODY';
+      row.className = `hier-item${uiSelectedIdx === item.idx ? ' active' : ''}${isHidden ? ' hier-hidden' : ''}`;
+      row.dataset.uiidx = String(item.idx);
+      row.style.paddingLeft = `${8 + Math.min(8, item.depth) * 10}px`;
+      const tag = item.el.tagName.toLowerCase();
+      let glyphHtml = '';
+      if (item.el.tagName === 'IMG') glyphHtml = '<span class="hier-icon" style="color:#e89cd2;">▣</span>';
+      else if (item.el.tagName === 'SCRIPT') glyphHtml = '<span class="hier-icon" style="color:#f0c265;">JS</span>';
+      else if (item.el.tagName === 'STYLE') glyphHtml = '<span class="hier-icon" style="color:#9ec0f8;">#</span>';
+      else if (item.el.tagName === 'LINK') glyphHtml = '<span class="hier-icon" style="color:#7de2a3;">↗</span>';
+      else if (item.el.tagName === 'META') glyphHtml = '<span class="hier-icon" style="color:#c4a1f8;">•</span>';
+      else if (item.el.tagName === 'TITLE') glyphHtml = '<span class="hier-icon" style="color:#f5c667;">T</span>';
+      else if (item.el.tagName === 'SVG' || item.el.tagName === 'PATH') glyphHtml = '<span class="hier-icon" style="color:#6ee0d6;">◈</span>';
+      else if (item.el.tagName === 'CANVAS') glyphHtml = '<span class="hier-icon" style="color:#7cc0ff;">◫</span>';
+
+      const idHtml = item.el.id ? `<span class="ui-tag-id">#${escapeHtml(item.el.id)}</span>` : '';
+      const clsHtml = item.el.classList?.length ? ` <span class="ui-tag-cls">.${escapeHtml(Array.from(item.el.classList).slice(0, 2).join('.'))}</span>` : '';
+      const tagSpan = `<span class="${isNonVisual ? 'ui-tag-nonvisual' : ''}">${escapeHtml(tag)}</span>`;
+      const snippet = getUiElementSnippet(item.el);
+      const snippetHtml = isHidden
+        ? '<span class="hier-sub">hidden</span>'
+        : (snippet ? `<span class="ui-tag-snippet" title="${escapeHtml(snippet)}">${escapeHtml(snippet)}</span>` : '');
+      row.innerHTML = `${glyphHtml}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tagSpan}${idHtml}${clsHtml}</span>${snippetHtml}`;
+      row.title = `<${tag}${item.el.id ? ` id="${item.el.id}"` : ''}> (${item.section})`;
+      row.addEventListener('click', () => selectUiElement(item.idx));
+      els.uiHierList.appendChild(row);
+    }
+  };
+
+  appendSection('<head> metadata & assets', headItems, true);
+  appendSection('<body> elements', bodyItems, false);
 }
 
 function updateUiHighlightOverlay() {
@@ -1886,13 +2250,18 @@ function selectUiElement(idx) {
   els.uiSelectedBadge.style.display = 'inline-block';
   els.uiSelectedBadge.textContent = item.label;
 
-  // Scroll & highlight inside preview iframe
+  // Scroll & highlight inside preview iframe (if visual body element)
   const frameDoc = els.uiPreviewFrame.contentDocument;
-  const previewEl = frameDoc?.querySelector(`[data-ui-idx="${idx}"]`);
+  const previewEl = item.isVisual ? frameDoc?.querySelector(`[data-ui-idx="${idx}"]`) : null;
   if (previewEl) {
     try { previewEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
   }
   updateUiHighlightOverlay();
+
+  // Also jump raw HTML source editor to this tag when visible
+  if (uiViewMode !== 'design') {
+    jumpUiSourceToElement(item.el);
+  }
 
   // Open Inspector for this HTML element
   renderUiElementInspector(item);
@@ -1953,6 +2322,7 @@ function rebuildUiPreviewAndSelect(selectIdx = null) {
   uiElementsList = buildUiElementsList(uiSourceDoc);
   uiSelectedIdx = selectIdx !== null && selectIdx < uiElementsList.length ? selectIdx : null;
   renderUiHierarchy();
+  syncUiSourceEditorFromDoc(true);
   els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, uiActiveHtmlPath);
 }
 
@@ -1961,12 +2331,24 @@ function addUiElement(kind) {
     addLog('editor', 'warn', 'Open an HTML file in UI tab first.');
     return;
   }
+  const normalized = String(kind || 'div').toLowerCase();
+  const isHeadTag = UI_HEAD_INSERT_TAGS.has(normalized);
   const selItem = uiElementsList.find((x) => x.idx === uiSelectedIdx);
-  const canContain = selItem && !['IMG', 'INPUT', 'CANVAS', 'VIDEO', 'AUDIO', 'BR', 'HR', 'SVG'].includes(selItem.el.tagName);
-  const parent = canContain ? selItem.el : uiSourceDoc.body;
+
+  let parent;
+  if (isHeadTag) {
+    if (!uiSourceDoc.head) {
+      const h = uiSourceDoc.createElement('head');
+      uiSourceDoc.documentElement.insertBefore(h, uiSourceDoc.body);
+    }
+    parent = uiSourceDoc.head;
+  } else {
+    const canContain = selItem && selItem.section === 'body' && !UI_VOID_TAGS.has(selItem.el.tagName) && !['CANVAS', 'VIDEO', 'AUDIO', 'SVG', 'SCRIPT', 'STYLE'].includes(selItem.el.tagName);
+    parent = canContain ? selItem.el : uiSourceDoc.body;
+  }
 
   let newEl;
-  if (kind === 'img') {
+  if (normalized === 'img') {
     newEl = uiSourceDoc.createElement('img');
     const firstImg = uiProjectImages[0];
     if (firstImg) {
@@ -1976,17 +2358,47 @@ function addUiElement(kind) {
       newEl.setAttribute('alt', 'image');
     }
     newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; width:120px; height:auto; object-fit:contain;');
-  } else if (kind === 'button') {
+  } else if (normalized === 'button') {
     newEl = uiSourceDoc.createElement('button');
     newEl.textContent = 'Button';
     newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; padding:10px 18px; background:#2563eb; color:#ffffff; border:none; border-radius:6px;');
-  } else if (kind === 'text') {
+  } else if (normalized === 'text' || normalized === 'p') {
     newEl = uiSourceDoc.createElement('p');
     newEl.textContent = 'New Text';
     newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; color:#ffffff; font-size:18px; margin:0;');
-  } else {
+  } else if (normalized === 'div') {
     newEl = uiSourceDoc.createElement('div');
     newEl.setAttribute('style', 'position:absolute; left:24px; top:24px; width:140px; height:90px; background:rgba(58,121,194,0.35);');
+  } else if (normalized === 'style') {
+    newEl = uiSourceDoc.createElement('style');
+    newEl.textContent = '\n  /* Custom CSS */\n';
+  } else if (normalized === 'script') {
+    newEl = uiSourceDoc.createElement('script');
+    newEl.textContent = '\n  // Custom script\n';
+  } else if (normalized === 'link') {
+    newEl = uiSourceDoc.createElement('link');
+    newEl.setAttribute('rel', 'stylesheet');
+    newEl.setAttribute('href', './style.css');
+  } else if (normalized === 'meta') {
+    newEl = uiSourceDoc.createElement('meta');
+    newEl.setAttribute('name', 'description');
+    newEl.setAttribute('content', '');
+  } else if (normalized === 'a') {
+    newEl = uiSourceDoc.createElement('a');
+    newEl.setAttribute('href', '#');
+    newEl.textContent = 'Link';
+  } else if (normalized === 'input') {
+    newEl = uiSourceDoc.createElement('input');
+    newEl.setAttribute('type', 'text');
+    newEl.setAttribute('placeholder', 'Enter value...');
+  } else if (/^h[1-6]$/.test(normalized)) {
+    newEl = uiSourceDoc.createElement(normalized);
+    newEl.textContent = `Heading ${normalized.slice(1)}`;
+  } else if (normalized === 'label' || normalized === 'span' || normalized === 'li') {
+    newEl = uiSourceDoc.createElement(normalized);
+    newEl.textContent = normalized;
+  } else {
+    newEl = uiSourceDoc.createElement(normalized);
   }
 
   parent.appendChild(newEl);
@@ -1994,48 +2406,107 @@ function addUiElement(kind) {
   const createdItem = uiElementsList.find((x) => x.el === newEl);
   setUiDirty(true);
   rebuildUiPreviewAndSelect(createdItem ? createdItem.idx : null);
-  addLog('editor', 'info', `Added <${newEl.tagName.toLowerCase()}> to UI.`);
+  addLog('editor', 'info', `Added <${newEl.tagName.toLowerCase()}> to ${isHeadTag ? '<head>' : '<body>'}.`);
 }
 
 function getPreviewElByIdx(idx) {
   return els.uiPreviewFrame.contentDocument?.querySelector(`[data-ui-idx="${idx}"]`) || null;
 }
 
+function parseHtmlFragmentForContext(htmlStr, parentEl) {
+  const doc = uiSourceDoc;
+  if (!doc) return [];
+  const parentTag = parentEl?.tagName || 'DIV';
+  if (parentTag === 'HEAD') {
+    const tmpDoc = new DOMParser().parseFromString(`<!doctype html><html><head>${htmlStr}</head><body></body></html>`, 'text/html');
+    return Array.from(tmpDoc.head.childNodes).map((n) => doc.importNode(n, true));
+  }
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = htmlStr;
+  return Array.from(tpl.content.childNodes);
+}
+
 function renderUiElementInspector(item) {
   switchTab('inspector');
   const el = item.el;
   const tag = el.tagName.toLowerCase();
-  const isLeafText = el.children.length === 0 && !['INPUT', 'IMG', 'CANVAS', 'VIDEO', 'AUDIO', 'BR', 'HR', 'SVG'].includes(el.tagName);
+  const isProtected = el === uiSourceDoc.body || el === uiSourceDoc.head || el === uiSourceDoc.documentElement;
+  const isRawCodeTag = el.tagName === 'STYLE' || el.tagName === 'SCRIPT';
+  const isVoid = UI_VOID_TAGS.has(el.tagName);
+  const isLeafText = !isVoid && el.children.length === 0 && !['CANVAS', 'VIDEO', 'AUDIO', 'SVG'].includes(el.tagName);
 
   const container = document.createElement('div');
   container.style.display = 'flex';
   container.style.flexDirection = 'column';
   container.style.gap = '6px';
 
-  // Header
+  // Ensure shared datalist of HTML tags for Tag Name editor
+  const tagListHtml = UI_COMMON_TAGS.map((t) => `<option value="${t}"></option>`).join('');
+
+  // Header & Core Identity / Content
   const headSec = document.createElement('div');
   headSec.className = 'u-section';
   headSec.innerHTML = `
     <div class="u-section-head">
-      <span>&lt;${escapeHtml(tag)}&gt; UI Element</span>
-      <span class="badge info">HTML</span>
+      <span>&lt;${escapeHtml(tag)}&gt; ${item.section === 'head' ? 'Head Command' : 'UI Element'}</span>
+      <span class="badge ${item.section === 'head' ? 'warn' : 'info'}">${item.section.toUpperCase()}</span>
     </div>
     <div class="u-section-body">
       <div class="mono-small">File: <strong style="color:var(--u-accent-text);">${escapeHtml(uiActiveHtmlPath)}</strong></div>
+      ${!isProtected ? `
+      <div class="u-prop-row">
+        <span class="u-prop-key">tag</span>
+        <div class="ui-attr-row-wrap">
+          <input type="text" id="ui-inp-tag" list="ui-tag-datalist" value="${escapeHtml(tag)}" style="font-family:var(--font-mono);" />
+          <datalist id="ui-tag-datalist">${tagListHtml}</datalist>
+          <button type="button" id="ui-apply-tag-btn" style="height:22px; padding:0 6px; font-size:10.5px;">Set</button>
+        </div>
+      </div>` : ''}
       <div class="u-prop-row"><span class="u-prop-key">id</span><input type="text" id="ui-inp-id" value="${escapeHtml(el.id || '')}" /></div>
       <div class="u-prop-row"><span class="u-prop-key">class</span><input type="text" id="ui-inp-class" value="${escapeHtml(el.getAttribute('class') || '')}" /></div>
-      <label class="checkbox-row"><input type="checkbox" id="ui-inp-hidden" ${el.hasAttribute('hidden') ? 'checked' : ''} /><span>hidden</span></label>
-      ${isLeafText ? `<div class="field"><label>Text Content</label><textarea id="ui-inp-text" rows="2">${escapeHtml(el.textContent || '')}</textarea></div>` : ''}
+      ${item.section === 'body' ? `<label class="checkbox-row"><input type="checkbox" id="ui-inp-hidden" ${el.hasAttribute('hidden') ? 'checked' : ''} /><span>hidden</span></label>` : ''}
+      ${isRawCodeTag
+        ? `<div class="field"><label>${el.tagName === 'STYLE' ? 'CSS Rules (<style>)' : 'Script Content (<script>)'}</label><textarea id="ui-inp-text" class="ui-cmd-textarea" rows="6" spellcheck="false">${escapeHtml(el.textContent || '')}</textarea></div>`
+        : (isLeafText ? `<div class="field"><label>Text Content</label><textarea id="ui-inp-text" rows="2">${escapeHtml(el.textContent || '')}</textarea></div>` : '')}
     </div>`;
   container.appendChild(headSec);
 
-  const syncAfterEdit = () => {
+  const syncAfterEdit = ({ refreshPreview = false } = {}) => {
     setUiDirty(true);
     item.label = getUiElementLabel(el);
     els.uiSelectedBadge.textContent = item.label;
     renderUiHierarchy();
-    setTimeout(updateUiHighlightOverlay, 0);
+    if (refreshPreview) {
+      els.uiPreviewFrame.srcdoc = buildPreviewSrcdoc(uiSourceDoc, uiActiveHtmlPath);
+    } else {
+      setTimeout(updateUiHighlightOverlay, 0);
+    }
   };
+
+  const tagInp = headSec.querySelector('#ui-inp-tag');
+  const applyTagBtn = headSec.querySelector('#ui-apply-tag-btn');
+  if (tagInp && applyTagBtn) {
+    const convertTag = () => {
+      const nextTag = tagInp.value.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+      if (!nextTag || nextTag === tag || !el.parentNode) return;
+      const replacement = uiSourceDoc.createElement(nextTag);
+      for (const a of Array.from(el.attributes)) {
+        replacement.setAttribute(a.name, a.value);
+      }
+      while (el.firstChild) replacement.appendChild(el.firstChild);
+      el.parentNode.replaceChild(replacement, el);
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const nextItem = uiElementsList.find((x) => x.el === replacement);
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+      if (nextItem) renderUiElementInspector(nextItem);
+      addLog('editor', 'info', `Changed tag <${tag}> → <${nextTag}>`);
+    };
+    applyTagBtn.addEventListener('click', convertTag);
+    tagInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); convertTag(); }
+    });
+  }
 
   headSec.querySelector('#ui-inp-id').addEventListener('input', (e) => {
     const val = e.target.value.trim();
@@ -2051,19 +2522,22 @@ function renderUiElementInspector(item) {
     else { el.removeAttribute('class'); pEl?.removeAttribute('class'); }
     syncAfterEdit();
   });
-  headSec.querySelector('#ui-inp-hidden').addEventListener('change', (e) => {
-    const pEl = getPreviewElByIdx(item.idx);
-    if (e.target.checked) { el.setAttribute('hidden', ''); pEl?.setAttribute('hidden', ''); }
-    else { el.removeAttribute('hidden'); pEl?.removeAttribute('hidden'); }
-    syncAfterEdit();
-  });
+  const hiddenChk = headSec.querySelector('#ui-inp-hidden');
+  if (hiddenChk) {
+    hiddenChk.addEventListener('change', (e) => {
+      const pEl = getPreviewElByIdx(item.idx);
+      if (e.target.checked) { el.setAttribute('hidden', ''); pEl?.setAttribute('hidden', ''); }
+      else { el.removeAttribute('hidden'); pEl?.removeAttribute('hidden'); }
+      syncAfterEdit();
+    });
+  }
   const textInp = headSec.querySelector('#ui-inp-text');
   if (textInp) {
     textInp.addEventListener('input', (e) => {
       el.textContent = e.target.value;
       const pEl = getPreviewElByIdx(item.idx);
       if (pEl) pEl.textContent = e.target.value;
-      syncAfterEdit();
+      syncAfterEdit({ refreshPreview: el.tagName === 'STYLE' });
     });
   }
 
@@ -2132,157 +2606,159 @@ function renderUiElementInspector(item) {
     container.appendChild(imgSec);
   }
 
-  // Inline Style Section
-  const styleSec = document.createElement('div');
-  styleSec.className = 'u-section';
-  styleSec.innerHTML = '<div class="u-section-head"><span>Inline Style (CSS)</span></div>';
-  const styleBody = document.createElement('div');
-  styleBody.className = 'u-section-body';
+  // Inline Style Section (visual body elements only)
+  if (item.isVisual) {
+    const styleSec = document.createElement('div');
+    styleSec.className = 'u-section';
+    styleSec.innerHTML = '<div class="u-section-head"><span>Inline Style (CSS)</span></div>';
+    const styleBody = document.createElement('div');
+    styleBody.className = 'u-section-body';
 
-  const previewElForStyles = getPreviewElByIdx(item.idx);
-  const previewWin = els.uiPreviewFrame.contentWindow;
-  const computed = previewElForStyles && previewWin ? previewWin.getComputedStyle(previewElForStyles) : null;
+    const previewElForStyles = getPreviewElByIdx(item.idx);
+    const previewWin = els.uiPreviewFrame.contentWindow;
+    const computed = previewElForStyles && previewWin ? previewWin.getComputedStyle(previewElForStyles) : null;
 
-  for (const [cssProp, , fieldType, ph] of UI_STYLE_FIELDS) {
-    const row = document.createElement('div');
-    row.className = 'u-prop-row';
-    const lbl = document.createElement('span');
-    lbl.className = 'u-prop-key';
-    lbl.textContent = cssProp;
+    for (const [cssProp, , fieldType, ph] of UI_STYLE_FIELDS) {
+      const row = document.createElement('div');
+      row.className = 'u-prop-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'u-prop-key';
+      lbl.textContent = cssProp;
 
-    const inlineVal = el.style.getPropertyValue(cssProp) || '';
-    const applyStyleVal = (nextVal) => {
-      const val = nextVal.trim();
-      const pEl = getPreviewElByIdx(item.idx);
-      if (val) {
-        el.style.setProperty(cssProp, val);
-        pEl?.style.setProperty(cssProp, val);
-      } else {
-        el.style.removeProperty(cssProp);
-        pEl?.style.removeProperty(cssProp);
-      }
-      if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
-      setUiDirty(true);
-      setTimeout(updateUiHighlightOverlay, 0);
-    };
-
-    if (fieldType === 'color') {
-      const wrap = document.createElement('div');
-      wrap.className = 'u-color-wrap';
-
-      const picker = document.createElement('input');
-      picker.type = 'color';
-      picker.title = `Pick ${cssProp}`;
-
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.placeholder = ph;
-      inp.value = inlineVal;
-
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'u-color-clear';
-      clearBtn.textContent = '×';
-      clearBtn.title = `Clear inline ${cssProp}`;
-
-      const computedProp = cssProp === 'background' ? 'background-color' : cssProp;
-      const seedColor = inlineVal || computed?.getPropertyValue(computedProp) || '';
-      const initialHex = colorToHex(seedColor, cssProp === 'color' ? '#ffffff' : '#3a79c2');
-      picker.value = initialHex;
-
-      const paintField = (colorStr) => {
-        if (colorStr) {
-          const hex = colorToHex(colorStr, '');
-          if (hex) {
-            picker.value = hex;
-            inp.style.boxShadow = `inset 4px 0 0 ${hex}`;
-            inp.style.borderColor = hex;
-          }
+      const inlineVal = el.style.getPropertyValue(cssProp) || '';
+      const applyStyleVal = (nextVal) => {
+        const val = nextVal.trim();
+        const pEl = getPreviewElByIdx(item.idx);
+        if (val) {
+          el.style.setProperty(cssProp, val);
+          pEl?.style.setProperty(cssProp, val);
         } else {
-          inp.style.boxShadow = '';
-          inp.style.borderColor = '';
+          el.style.removeProperty(cssProp);
+          pEl?.style.removeProperty(cssProp);
         }
+        if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
+        setUiDirty(true);
+        setTimeout(updateUiHighlightOverlay, 0);
       };
-      paintField(inlineVal);
 
-      picker.addEventListener('input', () => {
-        inp.value = picker.value;
-        paintField(picker.value);
-        applyStyleVal(picker.value);
-      });
-      inp.addEventListener('input', () => {
-        paintField(inp.value.trim());
-        applyStyleVal(inp.value);
-      });
-      clearBtn.addEventListener('click', () => {
-        inp.value = '';
-        paintField('');
-        applyStyleVal('');
-      });
+      if (fieldType === 'color') {
+        const wrap = document.createElement('div');
+        wrap.className = 'u-color-wrap';
 
-      wrap.append(picker, inp, clearBtn);
-      row.append(lbl, wrap);
-    } else if (fieldType === 'select') {
-      const sel = document.createElement('select');
-      for (const optVal of UI_ENUM_STYLES[cssProp] || ['']) {
-        const opt = document.createElement('option');
-        opt.value = optVal;
-        opt.textContent = optVal || '(default)';
-        if (optVal === inlineVal) opt.selected = true;
-        sel.appendChild(opt);
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.title = `Pick ${cssProp}`;
+
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.placeholder = ph;
+        inp.value = inlineVal;
+
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'u-color-clear';
+        clearBtn.textContent = '×';
+        clearBtn.title = `Clear inline ${cssProp}`;
+
+        const computedProp = cssProp === 'background' ? 'background-color' : cssProp;
+        const seedColor = inlineVal || computed?.getPropertyValue(computedProp) || '';
+        const initialHex = colorToHex(seedColor, cssProp === 'color' ? '#ffffff' : '#3a79c2');
+        picker.value = initialHex;
+
+        const paintField = (colorStr) => {
+          if (colorStr) {
+            const hex = colorToHex(colorStr, '');
+            if (hex) {
+              picker.value = hex;
+              inp.style.boxShadow = `inset 4px 0 0 ${hex}`;
+              inp.style.borderColor = hex;
+            }
+          } else {
+            inp.style.boxShadow = '';
+            inp.style.borderColor = '';
+          }
+        };
+        paintField(inlineVal);
+
+        picker.addEventListener('input', () => {
+          inp.value = picker.value;
+          paintField(picker.value);
+          applyStyleVal(picker.value);
+        });
+        inp.addEventListener('input', () => {
+          paintField(inp.value.trim());
+          applyStyleVal(inp.value);
+        });
+        clearBtn.addEventListener('click', () => {
+          inp.value = '';
+          paintField('');
+          applyStyleVal('');
+        });
+
+        wrap.append(picker, inp, clearBtn);
+        row.append(lbl, wrap);
+      } else if (fieldType === 'select') {
+        const sel = document.createElement('select');
+        for (const optVal of UI_ENUM_STYLES[cssProp] || ['']) {
+          const opt = document.createElement('option');
+          opt.value = optVal;
+          opt.textContent = optVal || '(default)';
+          if (optVal === inlineVal) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener('change', () => applyStyleVal(sel.value));
+        row.append(lbl, sel);
+      } else if (fieldType === 'bgimage') {
+        const wrap = document.createElement('div');
+        wrap.style.display = 'flex';
+        wrap.style.flexDirection = 'column';
+        wrap.style.gap = '3px';
+        const sel = document.createElement('select');
+        sel.innerHTML = '<option value="">(pick image…)</option>' + uiProjectImages.map((im) => {
+          const rel = relativeAssetSrcFromHtml(im.path);
+          return `<option value="${escapeHtml(rel)}">${escapeHtml(im.path)}</option>`;
+        }).join('');
+        const inpRow = document.createElement('div');
+        inpRow.className = 'u-color-wrap';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.placeholder = ph;
+        inp.value = inlineVal;
+        const clr = document.createElement('button');
+        clr.type = 'button';
+        clr.className = 'u-color-clear';
+        clr.textContent = '×';
+        clr.title = 'Clear background-image';
+        sel.addEventListener('change', () => {
+          if (!sel.value) return;
+          const cssVal = `url("${sel.value}")`;
+          inp.value = cssVal;
+          applyStyleVal(cssVal);
+        });
+        inp.addEventListener('input', () => applyStyleVal(inp.value));
+        clr.addEventListener('click', () => {
+          inp.value = '';
+          sel.value = '';
+          applyStyleVal('');
+        });
+        inpRow.append(inp, clr);
+        wrap.append(sel, inpRow);
+        row.append(lbl, wrap);
+      } else {
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.placeholder = ph;
+        inp.value = inlineVal;
+        inp.addEventListener('input', () => applyStyleVal(inp.value));
+        row.append(lbl, inp);
       }
-      sel.addEventListener('change', () => applyStyleVal(sel.value));
-      row.append(lbl, sel);
-    } else if (fieldType === 'bgimage') {
-      const wrap = document.createElement('div');
-      wrap.style.display = 'flex';
-      wrap.style.flexDirection = 'column';
-      wrap.style.gap = '3px';
-      const sel = document.createElement('select');
-      sel.innerHTML = '<option value="">(pick image…)</option>' + uiProjectImages.map((im) => {
-        const rel = relativeAssetSrcFromHtml(im.path);
-        return `<option value="${escapeHtml(rel)}">${escapeHtml(im.path)}</option>`;
-      }).join('');
-      const inpRow = document.createElement('div');
-      inpRow.className = 'u-color-wrap';
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.placeholder = ph;
-      inp.value = inlineVal;
-      const clr = document.createElement('button');
-      clr.type = 'button';
-      clr.className = 'u-color-clear';
-      clr.textContent = '×';
-      clr.title = 'Clear background-image';
-      sel.addEventListener('change', () => {
-        if (!sel.value) return;
-        const cssVal = `url("${sel.value}")`;
-        inp.value = cssVal;
-        applyStyleVal(cssVal);
-      });
-      inp.addEventListener('input', () => applyStyleVal(inp.value));
-      clr.addEventListener('click', () => {
-        inp.value = '';
-        sel.value = '';
-        applyStyleVal('');
-      });
-      inpRow.append(inp, clr);
-      wrap.append(sel, inpRow);
-      row.append(lbl, wrap);
-    } else {
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.placeholder = ph;
-      inp.value = inlineVal;
-      inp.addEventListener('input', () => applyStyleVal(inp.value));
-      row.append(lbl, inp);
+      styleBody.appendChild(row);
     }
-    styleBody.appendChild(row);
+    styleSec.appendChild(styleBody);
+    container.appendChild(styleSec);
   }
-  styleSec.appendChild(styleBody);
-  container.appendChild(styleSec);
 
-  // Other HTML attributes
+  // Other HTML attributes (with delete button per attribute)
   const skipAttrs = new Set(['id', 'class', 'hidden', 'style', 'data-ui-idx']);
   const otherAttrs = Array.from(el.attributes).filter((a) => !skipAttrs.has(a.name));
   const attrSec = document.createElement('div');
@@ -2295,16 +2771,31 @@ function renderUiElementInspector(item) {
     row.className = 'u-prop-row';
     const lbl = document.createElement('span');
     lbl.className = 'u-prop-key';
+    lbl.title = attr.name;
     lbl.textContent = attr.name;
+    const wrap = document.createElement('div');
+    wrap.className = 'ui-attr-row-wrap';
     const inp = document.createElement('input');
     inp.type = 'text';
     inp.value = attr.value;
     inp.addEventListener('input', () => {
       el.setAttribute(attr.name, inp.value);
       getPreviewElByIdx(item.idx)?.setAttribute(attr.name, inp.value);
-      setUiDirty(true);
+      syncAfterEdit({ refreshPreview: el.tagName === 'LINK' });
     });
-    row.append(lbl, inp);
+    const delAttrBtn = document.createElement('button');
+    delAttrBtn.type = 'button';
+    delAttrBtn.className = 'ui-attr-del';
+    delAttrBtn.textContent = '×';
+    delAttrBtn.title = `Remove attribute "${attr.name}"`;
+    delAttrBtn.addEventListener('click', () => {
+      el.removeAttribute(attr.name);
+      getPreviewElByIdx(item.idx)?.removeAttribute(attr.name);
+      syncAfterEdit({ refreshPreview: el.tagName === 'LINK' });
+      renderUiElementInspector(item);
+    });
+    wrap.append(inp, delAttrBtn);
+    row.append(lbl, wrap);
     attrBody.appendChild(row);
   }
   const addAttrRow = document.createElement('div');
@@ -2316,20 +2807,168 @@ function renderUiElementInspector(item) {
     if (!k) return;
     el.setAttribute(k, v);
     getPreviewElByIdx(item.idx)?.setAttribute(k, v);
-    setUiDirty(true);
+    syncAfterEdit({ refreshPreview: el.tagName === 'LINK' });
     renderUiElementInspector(item);
   });
   attrBody.appendChild(addAttrRow);
   attrSec.appendChild(attrBody);
   container.appendChild(attrSec);
 
-  // Duplicate / Delete / Save / Edit Raw buttons
+  // Full HTML Command Editor (outerHTML & innerHTML)
+  const cmdSec = document.createElement('div');
+  cmdSec.className = 'u-section';
+  cmdSec.innerHTML = `
+    <div class="u-section-head">
+      <span>HTML Command (Raw)</span>
+      <span class="mono-small">&lt;${escapeHtml(tag)}&gt;</span>
+    </div>
+    <div class="u-section-body">
+      <div class="field">
+        <label>outerHTML</label>
+        <textarea id="ui-inp-outerhtml" class="ui-cmd-textarea" rows="5" spellcheck="false">${escapeHtml(el.outerHTML)}</textarea>
+        <div class="btn-grid">
+          <button type="button" id="ui-apply-outer-btn" class="primary" style="height:22px;">Apply outerHTML</button>
+          <button type="button" id="ui-copy-outer-btn" style="height:22px;">Copy HTML</button>
+        </div>
+      </div>
+      ${!isVoid ? `
+      <div class="field">
+        <label>innerHTML</label>
+        <textarea id="ui-inp-innerhtml" class="ui-cmd-textarea" rows="4" spellcheck="false">${escapeHtml(el.innerHTML)}</textarea>
+        <button type="button" id="ui-apply-inner-btn" style="height:22px;">Apply innerHTML</button>
+      </div>` : ''}
+    </div>`;
+
+  cmdSec.querySelector('#ui-apply-outer-btn').addEventListener('click', () => {
+    const rawOuter = cmdSec.querySelector('#ui-inp-outerhtml').value.trim();
+    if (!rawOuter || !el.parentNode) return;
+    if (isProtected) {
+      addLog('editor', 'warn', 'Edit <html>, <head>, or <body> outerHTML in the HTML Source pane.');
+      return;
+    }
+    const nodes = parseHtmlFragmentForContext(rawOuter, el.parentElement);
+    if (nodes.length === 0) {
+      addLog('editor', 'warn', 'No valid HTML node found in outerHTML.');
+      return;
+    }
+    const firstEl = nodes.find((n) => n.nodeType === 1) || null;
+    el.replaceWith(...nodes);
+    uiElementsList = buildUiElementsList(uiSourceDoc);
+    const nextItem = firstEl ? uiElementsList.find((x) => x.el === firstEl) : null;
+    setUiDirty(true);
+    rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+    if (nextItem) renderUiElementInspector(nextItem);
+    else renderInspectorForItem(null);
+    addLog('editor', 'info', `Applied outerHTML command for <${tag}>`);
+  });
+
+  cmdSec.querySelector('#ui-copy-outer-btn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(el.outerHTML);
+      addLog('editor', 'info', `Copied <${tag}> HTML command to clipboard.`);
+    } catch {
+      addLog('editor', 'warn', 'Could not access clipboard.');
+    }
+  });
+
+  const applyInnerBtn = cmdSec.querySelector('#ui-apply-inner-btn');
+  if (applyInnerBtn) {
+    applyInnerBtn.addEventListener('click', () => {
+      const rawInner = cmdSec.querySelector('#ui-inp-innerhtml').value;
+      el.innerHTML = rawInner;
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const nextItem = uiElementsList.find((x) => x.el === el);
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+      if (nextItem) renderUiElementInspector(nextItem);
+      addLog('editor', 'info', `Applied innerHTML for <${tag}>`);
+    });
+  }
+  container.appendChild(cmdSec);
+
+  // Structure & Actions (Move Up/Down, Wrap, Unwrap, Duplicate, Delete, Save)
   const actSec = document.createElement('div');
   actSec.className = 'u-section';
   const actBody = document.createElement('div');
   actBody.className = 'u-section-body';
 
-  if (el !== uiSourceDoc.body) {
+  if (!isProtected) {
+    const moveRow = document.createElement('div');
+    moveRow.className = 'ui-dom-actions';
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.textContent = '↑ Up';
+    upBtn.title = 'Move element before previous sibling';
+    upBtn.disabled = !el.previousElementSibling;
+    upBtn.addEventListener('click', () => {
+      const prev = el.previousElementSibling;
+      if (!prev || !el.parentNode) return;
+      el.parentNode.insertBefore(el, prev);
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const nextItem = uiElementsList.find((x) => x.el === el);
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+      if (nextItem) renderUiElementInspector(nextItem);
+    });
+
+    const dnBtn = document.createElement('button');
+    dnBtn.type = 'button';
+    dnBtn.textContent = '↓ Down';
+    dnBtn.title = 'Move element after next sibling';
+    dnBtn.disabled = !el.nextElementSibling;
+    dnBtn.addEventListener('click', () => {
+      const next = el.nextElementSibling;
+      if (!next || !el.parentNode) return;
+      el.parentNode.insertBefore(next, el);
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const nextItem = uiElementsList.find((x) => x.el === el);
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+      if (nextItem) renderUiElementInspector(nextItem);
+    });
+
+    const wrapBtn = document.createElement('button');
+    wrapBtn.type = 'button';
+    wrapBtn.textContent = 'Wrap';
+    wrapBtn.title = 'Wrap element inside a new <div>';
+    wrapBtn.disabled = item.section !== 'body';
+    wrapBtn.addEventListener('click', () => {
+      if (!el.parentNode) return;
+      const wrapper = uiSourceDoc.createElement('div');
+      el.parentNode.insertBefore(wrapper, el);
+      wrapper.appendChild(el);
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const nextItem = uiElementsList.find((x) => x.el === wrapper);
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+      if (nextItem) renderUiElementInspector(nextItem);
+      addLog('editor', 'info', `Wrapped <${tag}> in <div>`);
+    });
+
+    const unwrapBtn = document.createElement('button');
+    unwrapBtn.type = 'button';
+    unwrapBtn.textContent = 'Unwrap';
+    unwrapBtn.title = 'Remove this container tag, keeping its children';
+    unwrapBtn.disabled = isVoid || el.children.length === 0;
+    unwrapBtn.addEventListener('click', () => {
+      const parent = el.parentNode;
+      if (!parent) return;
+      const firstChild = el.firstElementChild;
+      while (el.firstChild) parent.insertBefore(el.firstChild, el);
+      el.remove();
+      uiElementsList = buildUiElementsList(uiSourceDoc);
+      const nextItem = firstChild ? uiElementsList.find((x) => x.el === firstChild) : null;
+      setUiDirty(true);
+      rebuildUiPreviewAndSelect(nextItem ? nextItem.idx : null);
+      if (nextItem) renderUiElementInspector(nextItem);
+      else renderInspectorForItem(null);
+      addLog('editor', 'info', `Unwrapped <${tag}>`);
+    });
+
+    moveRow.append(upBtn, dnBtn, wrapBtn, unwrapBtn);
+    actBody.appendChild(moveRow);
+
     const elemRow = document.createElement('div');
     elemRow.className = 'btn-grid';
     const dupBtn = document.createElement('button');
@@ -2393,6 +3032,8 @@ async function openUiHtmlFile(relPath) {
     uiSourceDoc = new DOMParser().parseFromString(data.content, 'text/html');
     uiElementsList = buildUiElementsList(uiSourceDoc);
     uiSelectedIdx = null;
+    uiSourceHasPendingEdit = false;
+    setUiSourceStatus('');
     setUiDirty(false);
     resetUiHistory();
 
@@ -2404,6 +3045,11 @@ async function openUiHtmlFile(relPath) {
     els.uiEmptyOverlay.classList.add('hidden');
 
     renderUiHierarchy();
+    // Preserve exact original formatting when opening the file in raw HTML source editor
+    if (els.uiHtmlEditor) {
+      els.uiHtmlEditor.value = data.content;
+      renderUiSourceDecorations();
+    }
 
     els.uiPreviewFrame.onload = () => {
       const fdoc = els.uiPreviewFrame.contentDocument;
@@ -2458,6 +3104,9 @@ async function openUiHtmlFile(relPath) {
 
 async function saveUiHtmlFile() {
   if (!uiActiveHtmlPath || !uiSourceDoc) return;
+  if (uiSourceHasPendingEdit) {
+    if (!applyUiRawHtml({ silent: true })) return;
+  }
   try {
     const htmlOut = (uiHasDoctype ? '<!doctype html>\n' : '') + uiSourceDoc.documentElement.outerHTML;
     const res = await fetch('/api/file/write', {
@@ -2519,6 +3168,103 @@ els.btnUiAddDiv.addEventListener('click', () => addUiElement('div'));
 els.btnUiAddText.addEventListener('click', () => addUiElement('text'));
 els.btnUiAddBtn.addEventListener('click', () => addUiElement('button'));
 els.btnUiAddImg.addEventListener('click', () => addUiElement('img'));
+els.btnUiAddTag?.addEventListener('click', () => {
+  const tag = els.uiAddTagSelect?.value || 'section';
+  addUiElement(tag);
+});
+
+els.btnUiShowHead?.addEventListener('click', () => {
+  uiShowHead = !uiShowHead;
+  els.btnUiShowHead.classList.toggle('active', uiShowHead);
+  renderUiHierarchy();
+});
+
+els.uiHierSearch?.addEventListener('input', () => {
+  uiHierFilter = els.uiHierSearch.value;
+  renderUiHierarchy();
+});
+
+document.querySelectorAll('.ui-mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setUiViewMode(btn.dataset.uiMode));
+});
+
+els.btnUiApplyHtml?.addEventListener('click', () => applyUiRawHtml({ silent: false }));
+els.btnUiFormat?.addEventListener('click', () => {
+  if (!els.uiHtmlEditor || !els.uiHtmlEditor.value.trim()) return;
+  els.uiHtmlEditor.value = formatHtmlSource(els.uiHtmlEditor.value);
+  uiSourceHasPendingEdit = true;
+  renderUiSourceDecorations();
+  applyUiRawHtml({ silent: false });
+});
+
+if (els.uiHtmlEditor) {
+  els.uiHtmlEditor.addEventListener('input', () => {
+    uiSourceHasPendingEdit = true;
+    setUiDirty(true);
+    renderUiSourceDecorations();
+    clearTimeout(uiSourceSyncTimer);
+    uiSourceSyncTimer = setTimeout(() => {
+      applyUiRawHtml({ silent: true });
+    }, 350);
+  });
+  els.uiHtmlEditor.addEventListener('scroll', syncUiSourceScroll);
+  els.uiHtmlEditor.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(uiSourceSyncTimer);
+      applyUiRawHtml({ silent: false });
+    } else if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      clearTimeout(uiSourceSyncTimer);
+      saveUiHtmlFile();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = els.uiHtmlEditor.selectionStart;
+      const end = els.uiHtmlEditor.selectionEnd;
+      const v = els.uiHtmlEditor.value;
+      els.uiHtmlEditor.value = `${v.slice(0, start)}  ${v.slice(end)}`;
+      els.uiHtmlEditor.selectionStart = els.uiHtmlEditor.selectionEnd = start + 2;
+      uiSourceHasPendingEdit = true;
+      renderUiSourceDecorations();
+      clearTimeout(uiSourceSyncTimer);
+      uiSourceSyncTimer = setTimeout(() => applyUiRawHtml({ silent: true }), 350);
+    }
+  });
+}
+
+// Draggable splitter between Design Preview and HTML Source pane
+if (els.uiSplitHandle && els.uiStageViewport && els.uiSourcePane && els.uiLayout) {
+  let dragging = false;
+  let startX = 0;
+  let startLeftW = 0;
+  let totalW = 0;
+  els.uiSplitHandle.addEventListener('mousedown', (e) => {
+    if (uiViewMode !== 'split') return;
+    dragging = true;
+    startX = e.clientX;
+    startLeftW = els.uiStageViewport.getBoundingClientRect().width;
+    totalW = startLeftW + els.uiSourcePane.getBoundingClientRect().width;
+    els.uiSplitHandle.classList.add('dragging');
+    document.body.style.cursor = 'col-resize';
+    e.preventDefault();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging || totalW <= 0) return;
+    const dx = e.clientX - startX;
+    const nextLeft = Math.max(180, Math.min(totalW - 220, startLeftW + dx));
+    const pct = (nextLeft / totalW) * 100;
+    els.uiStageViewport.style.flex = `0 0 ${pct.toFixed(2)}%`;
+    els.uiSourcePane.style.flex = `1 1 ${(100 - pct).toFixed(2)}%`;
+    updateUiHighlightOverlay();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    els.uiSplitHandle.classList.remove('dragging');
+    document.body.style.cursor = '';
+  });
+}
 
 // Arrow-key nudging for selected UI element
 window.addEventListener('keydown', (e) => {

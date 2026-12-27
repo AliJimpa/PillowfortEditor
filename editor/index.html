@@ -187,19 +187,24 @@
           </div>
         </section>
 
-        <!-- UI VIEW (VISUAL HTML / CSS EDITOR) -->
+        <!-- UI VIEW (VISUAL HTML / CSS + FULL HTML COMMAND EDITOR) -->
         <section class="view-pane" id="view-ui">
           <div class="sub-toolbar">
             <div class="sub-group">
-              <select id="ui-file-select" title="Select HTML or CSS file" style="max-width:210px; height:20px;">
+              <select id="ui-file-select" title="Select HTML or CSS file" style="max-width:190px; height:20px;">
                 <option value="">— No UI files —</option>
               </select>
+              <div class="tb-divider" style="height:14px;"></div>
+              <button class="btn-flat ui-mode-btn" data-ui-mode="design" type="button" title="Visual preview only">Design</button>
+              <button class="btn-flat active ui-mode-btn" data-ui-mode="split" type="button" title="Side-by-side visual preview and full HTML editor">Split</button>
+              <button class="btn-flat ui-mode-btn" data-ui-mode="html" type="button" title="Full HTML command editor only">HTML</button>
+              <div class="tb-divider" style="height:14px;"></div>
               <button class="btn-flat active ui-aspect-btn" data-ui-aspect="portrait" type="button">9:16</button>
               <button class="btn-flat ui-aspect-btn" data-ui-aspect="landscape" type="button">16:9</button>
               <button class="btn-flat ui-aspect-btn" data-ui-aspect="fill" type="button">Fill</button>
             </div>
             <div class="sub-group">
-              <span id="ui-selected-badge" class="badge info" style="display:none;"></span>
+              <span id="ui-selected-badge" class="badge info" style="display:none; max-width:140px; overflow:hidden; text-overflow:ellipsis;"></span>
               <label class="scene-speed-wrap" title="Scale UI preview (double-click % to reset to 100%)">
                 <span>Scale</span>
                 <input type="range" id="ui-scale" min="25" max="200" step="5" value="100" />
@@ -214,7 +219,7 @@
             </div>
           </div>
 
-          <div class="ui-layout">
+          <div class="ui-layout mode-split" id="ui-layout">
             <aside class="ui-sidebar">
               <div class="ui-sidebar-pane ui-files-pane">
                 <div class="hierarchy-header">
@@ -228,25 +233,80 @@
               <div class="ui-sidebar-pane ui-hier-pane">
                 <div class="hierarchy-header">
                   <span>UI Hierarchy</span>
-                  <span id="ui-hier-count" class="badge info">0</span>
+                  <div style="display:flex; align-items:center; gap:4px;">
+                    <button class="btn-flat active" id="btn-ui-show-head" type="button" style="height:16px; padding:0 4px; font-size:9.5px;" title="Show or hide <head> tags in hierarchy">&lt;head&gt;</button>
+                    <span id="ui-hier-count" class="badge info">0</span>
+                  </div>
+                </div>
+                <div class="ui-hier-filter">
+                  <input type="text" id="ui-hier-search" placeholder="Filter tags, #id, .class, attr..." />
                 </div>
                 <div class="hierarchy-list" id="ui-hier-list">
-                  <div class="fm-empty" style="padding:10px 8px; font-size:11px;">Select an HTML file to view its element tree.</div>
+                  <div class="fm-empty" style="padding:10px 8px; font-size:11px;">Select an HTML file to view all its elements &amp; commands.</div>
                 </div>
-                <div class="hierarchy-footer" style="flex-wrap:wrap;">
+                <div class="hierarchy-footer ui-add-footer">
                   <button id="btn-ui-add-div" type="button" title="Add <div>">+ Div</button>
                   <button id="btn-ui-add-text" type="button" title="Add <p> text">+ Text</button>
                   <button id="btn-ui-add-btn" type="button" title="Add <button>">+ Btn</button>
                   <button id="btn-ui-add-img" type="button" title="Add <img>">+ Img</button>
+                  <div class="ui-add-more-row">
+                    <select id="ui-add-tag-select" title="Choose any HTML tag to insert">
+                      <option value="section">&lt;section&gt;</option>
+                      <option value="header">&lt;header&gt;</option>
+                      <option value="footer">&lt;footer&gt;</option>
+                      <option value="main">&lt;main&gt;</option>
+                      <option value="nav">&lt;nav&gt;</option>
+                      <option value="h1">&lt;h1&gt;</option>
+                      <option value="h2">&lt;h2&gt;</option>
+                      <option value="span">&lt;span&gt;</option>
+                      <option value="a">&lt;a&gt;</option>
+                      <option value="input">&lt;input&gt;</option>
+                      <option value="textarea">&lt;textarea&gt;</option>
+                      <option value="select">&lt;select&gt;</option>
+                      <option value="label">&lt;label&gt;</option>
+                      <option value="canvas">&lt;canvas&gt;</option>
+                      <option value="ul">&lt;ul&gt;</option>
+                      <option value="li">&lt;li&gt;</option>
+                      <option value="form">&lt;form&gt;</option>
+                      <option value="style">&lt;style&gt; (head)</option>
+                      <option value="script">&lt;script&gt; (head)</option>
+                      <option value="link">&lt;link&gt; (head)</option>
+                      <option value="meta">&lt;meta&gt; (head)</option>
+                    </select>
+                    <button id="btn-ui-add-tag" type="button" title="Insert selected HTML tag">+ Tag</button>
+                  </div>
                 </div>
               </div>
             </aside>
 
-            <div class="stage-viewport ui-stage-viewport">
+            <div class="stage-viewport ui-stage-viewport" id="ui-stage-viewport">
               <div class="frame-shell" id="ui-frame-shell">
                 <iframe id="ui-preview-frame" sandbox="allow-same-origin" title="UI Visual Preview"></iframe>
                 <div class="ui-empty-overlay" id="ui-empty-overlay">
-                  <div>Select an <strong>.html</strong> file on the left to inspect & edit its UI elements.</div>
+                  <div>Select an <strong>.html</strong> file on the left to inspect &amp; edit its UI elements &amp; HTML commands.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ui-split-handle" id="ui-split-handle" title="Drag to resize Design and HTML panes"></div>
+
+            <div class="ui-source-pane" id="ui-source-pane">
+              <div class="ui-source-header">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                  <span style="font-weight:600; color:var(--u-text-bright);">HTML Source</span>
+                  <span id="ui-source-info" class="mono-small" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">—</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:3px; flex-shrink:0;">
+                  <button class="btn-flat" id="btn-ui-format" type="button" style="height:18px; padding:0 6px; font-size:10.5px;" title="Auto-indent HTML source">Format</button>
+                  <button class="primary" id="btn-ui-apply-html" type="button" style="height:18px; padding:0 7px; font-size:10.5px;" title="Apply HTML changes to Preview & Hierarchy (Ctrl+Enter)">Apply HTML</button>
+                </div>
+              </div>
+              <div class="ui-source-status" id="ui-source-status" style="display:none;"></div>
+              <div class="ui-source-editor-wrap">
+                <div class="code-gutter ui-source-gutter" id="ui-source-gutter">1</div>
+                <div class="code-stage ui-source-stage">
+                  <pre class="code-highlight" id="ui-source-highlight" aria-hidden="true"></pre>
+                  <textarea id="ui-html-editor" spellcheck="false" wrap="off" placeholder="Open an HTML file to view and edit all HTML commands..."></textarea>
                 </div>
               </div>
             </div>
