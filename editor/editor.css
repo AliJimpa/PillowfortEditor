@@ -2337,6 +2337,107 @@ button.toggle-on {
   color: #ffd0d0;
 }
 
+/* ---- TS RUN (SINGLE SCRIPT RUNNER) VIEW ---- */
+.tsrun-layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tsrun-sidebar {
+  width: 240px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--u-bg-panel);
+  border-right: 1px solid var(--u-border-dark);
+  min-height: 0;
+}
+
+.tsrun-side-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.tsrun-files-pane {
+  flex: 0 0 54%;
+  border-bottom: 1px solid var(--u-border-dark);
+}
+.tsrun-exports-pane {
+  flex: 1;
+}
+
+.tsrun-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #141414;
+}
+
+.tsrun-view-wrap {
+  flex: 1 1 66%;
+  position: relative;
+  min-height: 120px;
+  background: #141414;
+  overflow: hidden;
+}
+
+#tsrun-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+  background: #141414;
+}
+
+.tsrun-log-pane {
+  flex: 0 0 34%;
+  min-height: 90px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--u-border-dark);
+  background: var(--u-bg-deep);
+}
+
+.tsrun-log-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.tsrun-export-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-bottom: 1px solid #2e2e2e;
+  font-size: 11px;
+}
+.tsrun-export-row:hover {
+  background: #424242;
+}
+.tsrun-export-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tsrun-export-run {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

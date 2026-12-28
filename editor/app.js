@@ -119,7 +119,6 @@ const els = {
   uiHierSearch: document.getElementById('ui-hier-search'),
   uiAddTagSelect: document.getElementById('ui-add-tag-select'),
   btnUiAddTag: document.getElementById('btn-ui-add-tag'),
-  uiFileSelect: document.getElementById('ui-file-select'),
   uiOverlaySelect: document.getElementById('ui-overlay-select'),
   uiFilesCount: document.getElementById('ui-files-count'),
   uiFilesList: document.getElementById('ui-files-list'),
@@ -152,6 +151,25 @@ const els = {
   btnRefsGraph: document.getElementById('btn-refs-mode-graph'),
   btnRefsList: document.getElementById('btn-refs-mode-list'),
   btnRefsScan: document.getElementById('btn-refs-scan'),
+
+  tsrunFileSelect: document.getElementById('tsrun-file-select'),
+  tsrunModeSelect: document.getElementById('tsrun-mode-select'),
+  btnTsrunRun: document.getElementById('btn-tsrun-run'),
+  btnTsrunReload: document.getElementById('btn-tsrun-reload'),
+  btnTsrunStop: document.getElementById('btn-tsrun-stop'),
+  tsrunStatus: document.getElementById('tsrun-status'),
+  btnTsrunOpenCode: document.getElementById('btn-tsrun-open-code'),
+  btnTsrunRefresh: document.getElementById('btn-tsrun-refresh'),
+  tsrunFilesCount: document.getElementById('tsrun-files-count'),
+  tsrunSearch: document.getElementById('tsrun-search'),
+  tsrunFilesList: document.getElementById('tsrun-files-list'),
+  tsrunExportsCount: document.getElementById('tsrun-exports-count'),
+  tsrunExportArgs: document.getElementById('tsrun-export-args'),
+  tsrunExportsList: document.getElementById('tsrun-exports-list'),
+  tsrunFrame: document.getElementById('tsrun-frame'),
+  tsrunEmpty: document.getElementById('tsrun-empty'),
+  tsrunLogBody: document.getElementById('tsrun-log-body'),
+  btnTsrunClearLog: document.getElementById('btn-tsrun-clear-log'),
 
 
   inspectorContent: document.getElementById('inspector-content'),
@@ -1590,6 +1608,229 @@ els.btnRefsList.addEventListener('click', () => {
 els.btnRefsScan.addEventListener('click', loadReferences);
 
 // ============================================================
+// TS Run (Single TypeScript / JS Isolated Runner)
+// ============================================================
+let tsrunFilesAll = [];
+let tsrunSelectedPath = '';
+let tsrunFilter = '';
+let tsrunExports = [];
+let tsrunRunning = false;
+
+function appendTsRunLog(level, message) {
+  if (!els.tsrunLogBody) return;
+  const placeholder = els.tsrunLogBody.querySelector('.mono-small');
+  if (placeholder && placeholder.textContent.startsWith('Ready.')) placeholder.remove();
+  const row = document.createElement('div');
+  row.className = 'log-line';
+  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  row.innerHTML = `<span class="log-time">${time}</span><span class="log-msg ${escapeHtml(level)}">${escapeHtml(message)}</span>`;
+  els.tsrunLogBody.appendChild(row);
+  els.tsrunLogBody.scrollTop = els.tsrunLogBody.scrollHeight;
+}
+
+function setTsRunStatus(text, badgeKind = 'info') {
+  if (!els.tsrunStatus) return;
+  els.tsrunStatus.textContent = text;
+  els.tsrunStatus.className = `badge ${badgeKind}`;
+}
+
+function autoSelectTsRunMode(relPath) {
+  if (!els.tsrunModeSelect) return;
+  const needsHostDom = /(?:^|\/)(?:main|ui|game)\.(?:ts|tsx|js|mjs)$/i.test(relPath || '');
+  els.tsrunModeSelect.value = needsHostDom ? 'host' : 'isolated';
+}
+
+function renderTsRunFiles() {
+  if (!els.tsrunFilesList || !els.tsrunFileSelect) return;
+  const q = tsrunFilter.trim().toLowerCase();
+  const filtered = tsrunFilesAll.filter((f) => !q || f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
+
+  els.tsrunFilesCount.textContent = q ? `${filtered.length}/${tsrunFilesAll.length}` : String(tsrunFilesAll.length);
+  els.tsrunFileSelect.innerHTML = '';
+  els.tsrunFilesList.innerHTML = '';
+
+  if (tsrunFilesAll.length === 0) {
+    els.tsrunFileSelect.innerHTML = '<option value="">— No scripts —</option>';
+    els.tsrunFilesList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No .ts / .js files found.</div>';
+    els.btnTsrunOpenCode.disabled = true;
+    return;
+  }
+
+  for (const f of tsrunFilesAll) {
+    const opt = document.createElement('option');
+    opt.value = f.path;
+    opt.textContent = f.path;
+    els.tsrunFileSelect.appendChild(opt);
+  }
+  if (!tsrunSelectedPath || !tsrunFilesAll.some((f) => f.path === tsrunSelectedPath)) {
+    const preferred = tsrunFilesAll.find((f) => /main\.tsx?$/i.test(f.path))
+      || tsrunFilesAll.find((f) => /\.tsx?$/i.test(f.ext))
+      || tsrunFilesAll[0];
+    tsrunSelectedPath = preferred.path;
+    autoSelectTsRunMode(tsrunSelectedPath);
+  }
+  els.tsrunFileSelect.value = tsrunSelectedPath;
+  els.btnTsrunOpenCode.disabled = !tsrunSelectedPath;
+
+  if (filtered.length === 0) {
+    els.tsrunFilesList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No matching scripts.</div>';
+    return;
+  }
+
+  for (const f of filtered) {
+    const row = document.createElement('div');
+    row.className = `hier-item${f.path === tsrunSelectedPath ? ' active' : ''}`;
+    row.title = f.path;
+    const isTs = /\.tsx?$|\.mts$/i.test(f.ext);
+    const glyphColor = isTs ? '#569cd6' : '#f0c265';
+    const glyph = isTs ? 'TS' : 'JS';
+    row.innerHTML = `<span class="hier-icon" style="color:${glyphColor}; font-weight:700; font-size:9.5px;">${glyph}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.name)}</span><span class="hier-sub">${escapeHtml(f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '')}</span>`;
+    row.addEventListener('click', () => {
+      tsrunSelectedPath = f.path;
+      els.tsrunFileSelect.value = f.path;
+      autoSelectTsRunMode(f.path);
+      els.btnTsrunOpenCode.disabled = false;
+      renderTsRunFiles();
+    });
+    row.addEventListener('dblclick', () => {
+      tsrunSelectedPath = f.path;
+      els.tsrunFileSelect.value = f.path;
+      autoSelectTsRunMode(f.path);
+      runSelectedTsFile();
+    });
+    els.tsrunFilesList.appendChild(row);
+  }
+}
+
+function renderTsRunExports() {
+  if (!els.tsrunExportsList || !els.tsrunExportsCount) return;
+  els.tsrunExportsCount.textContent = String(tsrunExports.length);
+  els.tsrunExportsList.innerHTML = '';
+  if (tsrunExports.length === 0) {
+    els.tsrunExportsList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No exports detected (script runs top-level code directly).</div>';
+    return;
+  }
+  for (const ex of tsrunExports) {
+    const row = document.createElement('div');
+    row.className = 'tsrun-export-row';
+    const badgeColor = ex.kind === 'function' ? '#7cc0ff' : (ex.kind === 'class' ? '#f5c667' : '#a9e3ab');
+    const lbl = ex.params ? `${ex.name}(${ex.params})` : ex.name;
+    row.innerHTML = `<span style="color:${badgeColor}; font-family:var(--font-mono); font-size:9.5px; flex-shrink:0;">${escapeHtml(ex.kind === 'function' ? 'fn' : ex.kind === 'class' ? 'cls' : 'val')}</span><span class="tsrun-export-meta" title="${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>`;
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'tsrun-export-run';
+    runBtn.textContent = ex.kind === 'function' || ex.kind === 'class' ? 'Run' : 'Log';
+    runBtn.addEventListener('click', () => {
+      let args = [];
+      const rawArgs = (els.tsrunExportArgs?.value || '').trim();
+      if (rawArgs) {
+        try {
+          const parsed = JSON.parse(`[${rawArgs}]`);
+          if (Array.isArray(parsed)) args = parsed;
+        } catch (err) {
+          appendTsRunLog('error', `Invalid arguments JSON: ${err.message}`);
+          return;
+        }
+      }
+      els.tsrunFrame?.contentWindow?.postMessage({ type: 'tsrun:call', name: ex.name, args }, '*');
+      appendTsRunLog('info', `→ Calling ${ex.name}(${rawArgs})`);
+    });
+    row.appendChild(runBtn);
+    els.tsrunExportsList.appendChild(row);
+  }
+}
+
+async function loadTsRunFiles() {
+  if (!currentProject) return;
+  try {
+    const res = await fetch('/api/files?flat=1&category=code');
+    const data = await res.json();
+    const runnableExts = new Set(['.ts', '.tsx', '.mts', '.js', '.mjs', '.cjs', '.jsx']);
+    tsrunFilesAll = (data.items || []).filter((f) => runnableExts.has((f.ext || '').toLowerCase()));
+    renderTsRunFiles();
+  } catch (err) {
+    addLog('editor', 'warn', `TS Run scan failed: ${err.message}`);
+  }
+}
+
+function runSelectedTsFile() {
+  const file = els.tsrunFileSelect?.value || tsrunSelectedPath;
+  if (!currentProject || !file) {
+    addLog('editor', 'warn', 'Select a .ts or .js file first.');
+    return;
+  }
+  const mode = els.tsrunModeSelect?.value === 'host' ? 'host' : 'isolated';
+  tsrunSelectedPath = file;
+  tsrunExports = [];
+  tsrunRunning = true;
+  renderTsRunExports();
+  els.tsrunEmpty?.classList.add('hidden');
+  els.btnTsrunReload.disabled = false;
+  els.btnTsrunStop.disabled = false;
+  els.btnTsrunOpenCode.disabled = false;
+  setTsRunStatus('Loading…', 'warn');
+  appendTsRunLog('info', `=== Running ${file} (${mode === 'host' ? 'With Game HTML' : 'Isolated Stage'}) ===`);
+  els.tsrunFrame.src = `/preview-ts-run?file=${encodeURIComponent(file)}&mode=${mode}&t=${Date.now()}`;
+  addLog('editor', 'info', `TS Run started: ${file} (${mode})`);
+}
+
+function stopTsRun() {
+  tsrunRunning = false;
+  tsrunExports = [];
+  if (els.tsrunFrame) els.tsrunFrame.src = 'about:blank';
+  els.tsrunEmpty?.classList.remove('hidden');
+  els.btnTsrunReload.disabled = true;
+  els.btnTsrunStop.disabled = true;
+  setTsRunStatus('Stopped', 'info');
+  renderTsRunExports();
+  appendTsRunLog('warn', '■ Stopped script.');
+}
+
+els.tsrunFileSelect?.addEventListener('change', () => {
+  tsrunSelectedPath = els.tsrunFileSelect.value;
+  autoSelectTsRunMode(tsrunSelectedPath);
+  els.btnTsrunOpenCode.disabled = !tsrunSelectedPath;
+  renderTsRunFiles();
+});
+els.tsrunSearch?.addEventListener('input', () => {
+  tsrunFilter = els.tsrunSearch.value;
+  renderTsRunFiles();
+});
+els.btnTsrunRun?.addEventListener('click', runSelectedTsFile);
+els.btnTsrunReload?.addEventListener('click', runSelectedTsFile);
+els.btnTsrunStop?.addEventListener('click', stopTsRun);
+els.btnTsrunRefresh?.addEventListener('click', loadTsRunFiles);
+els.btnTsrunOpenCode?.addEventListener('click', () => {
+  if (tsrunSelectedPath) openCodeFile(tsrunSelectedPath);
+});
+els.btnTsrunClearLog?.addEventListener('click', () => {
+  if (els.tsrunLogBody) els.tsrunLogBody.innerHTML = '';
+});
+
+window.addEventListener('message', (ev) => {
+  if (!els.tsrunFrame || ev.source !== els.tsrunFrame.contentWindow) return;
+  const d = ev.data;
+  if (!d) return;
+  if (d.type === 'tsrun:loaded') {
+    if (d.ok) {
+      tsrunExports = d.exports || [];
+      renderTsRunExports();
+      setTsRunStatus(`Running (${d.ms}ms)`, 'ok');
+      appendTsRunLog('success', `✓ Loaded ${d.file} in ${d.ms}ms — ${tsrunExports.length} export(s).`);
+    } else {
+      tsrunExports = [];
+      renderTsRunExports();
+      setTsRunStatus('Error', 'bad');
+      appendTsRunLog('error', `✗ ${d.error || 'Failed to execute script.'}`);
+    }
+  } else if (d.type === 'tsrun:callResult') {
+    appendTsRunLog(d.ok ? 'success' : 'error', `${d.name} ⇒ ${d.result}`);
+  } else if (d.type === 'editor:console' || d.type === 'editor:log') {
+    appendTsRunLog(d.level || 'log', String(d.message ?? ''));
+  }
+});
+
+// ============================================================
 // UI Visual Editor (HTML / CSS)
 // ============================================================
 let uiFilesAll = []; // [{ path, name, category }]
@@ -2042,21 +2283,14 @@ async function loadUiFiles() {
     ];
 
     els.uiFilesCount.textContent = uiFilesAll.length;
-    els.uiFileSelect.innerHTML = '';
     els.uiFilesList.innerHTML = '';
 
     if (uiFilesAll.length === 0) {
-      els.uiFileSelect.innerHTML = '<option value="">— No UI files —</option>';
       els.uiFilesList.innerHTML = '<div class="fm-empty" style="padding:10px 8px; font-size:11px;">No HTML/CSS files found.</div>';
       return;
     }
 
     for (const f of uiFilesAll) {
-      const opt = document.createElement('option');
-      opt.value = f.path;
-      opt.textContent = `${f.category === 'html' ? '<>' : '#'} ${f.path}`;
-      els.uiFileSelect.appendChild(opt);
-
       const row = document.createElement('div');
       row.className = `hier-item${uiActiveHtmlPath === f.path ? ' active' : ''}`;
       row.dataset.uipath = f.path;
@@ -2084,7 +2318,6 @@ async function loadUiFiles() {
 function selectUiFile(relPath) {
   const f = uiFilesAll.find((x) => x.path === relPath);
   if (!f) return;
-  els.uiFileSelect.value = relPath;
   if (f.category === 'style') {
     addLog('editor', 'info', `Opening stylesheet in Code tab: ${relPath}`);
     openCodeFile(relPath);
@@ -3281,7 +3514,6 @@ async function openUiHtmlFile(relPath) {
     setUiDirty(false);
     resetUiHistory();
 
-    els.uiFileSelect.value = data.path;
     els.uiFilesList.querySelectorAll('.hier-item').forEach((r) => {
       r.classList.toggle('active', r.dataset.uipath === data.path);
     });
@@ -3376,9 +3608,6 @@ async function saveUiHtmlFile() {
   }
 }
 
-els.uiFileSelect.addEventListener('change', () => {
-  if (els.uiFileSelect.value) selectUiFile(els.uiFileSelect.value);
-});
 els.uiOverlaySelect?.addEventListener('change', () => {
   const val = els.uiOverlaySelect.value;
   uiActiveOverlayIdx = val === '' ? null : Number(val);
@@ -5227,7 +5456,7 @@ async function loadProject(pathToLoad) {
     setUiDirty(false);
     resetUiHistory();
     await discoverSceneData();
-    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles(), loadUiFiles(), loadReferences()]);
+    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles(), loadUiFiles(), loadReferences(), loadTsRunFiles()]);
 
     // Always show 3D Scene View and populate the scene asset combobox
     const models = fmTreeData?.models || [];

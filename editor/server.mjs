@@ -1015,6 +1015,9 @@ function injectPreviewBridge(html) {
 })();
 </script>`;
 
+  if (/<script[^>]*type\s*=\s*["']importmap["'][^>]*>[\s\S]*?<\/script>/i.test(html)) {
+    return html.replace(/<script[^>]*type\s*=\s*["']importmap["'][^>]*>[\s\S]*?<\/script>/i, (m) => `${m}\n${bridge}`);
+  }
   if (/<head[^>]*>/i.test(html)) {
     return html.replace(/<head[^>]*>/i, (m) => `${m}\n${bridge}`);
   }
@@ -1165,7 +1168,9 @@ function injectTsLiveEntry(html, tsEntry) {
   return `${stripped}\n${tag}`;
 }
 
-function servePreview(req, res, pathname) {
+function servePreview(req, res, pathname, options = {}) {
+  const forceTs = Boolean(options.forceTs);
+  const urlPrefix = options.prefix || '/preview/';
   // Auto-shim missing @pillowfort/* packages when running in TS Live Mode
   if (pathname.startsWith('/preview/__pf_shim__/')) {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
@@ -1185,7 +1190,7 @@ function servePreview(req, res, pathname) {
     res.end('No project loaded');
     return;
   }
-  const relRaw = decodeURIComponent(pathname.replace(/^\/preview\/?/, ''));
+  const relRaw = decodeURIComponent(pathname.slice(urlPrefix.length));
   const entry = findEntryHtml(activeProjectPath) || 'index.html';
   let relPath = relRaw || entry;
   if (relPath.endsWith('/')) relPath += 'index.html';
@@ -1227,7 +1232,7 @@ function servePreview(req, res, pathname) {
   const ext = path.extname(fullPath).toLowerCase();
   const mime = MIME_TYPES[ext] || 'application/octet-stream';
 
-  if (tsLiveMode && (ext === '.ts' || ext === '.mts' || ext === '.tsx')) {
+  if ((tsLiveMode || forceTs) && (ext === '.ts' || ext === '.mts' || ext === '.tsx')) {
     if (!stripTsFn) {
       const msg = `Node.js ${process.version} does not support built-in TypeScript stripping.`;
       emitLog('error', msg, 'editor');
@@ -1280,6 +1285,718 @@ function servePreview(req, res, pathname) {
     'Cache-Control': 'no-store',
   });
   fs.createReadStream(fullPath).pipe(res);
+}
+
+function serveTsRunPage(req, res, reqUrl) {
+  if (!activeProjectPath) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('No project loaded');
+    return;
+  }
+  const relFile = (reqUrl.searchParams.get('file') || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const mode = reqUrl.searchParams.get('mode') === 'host' ? 'host' : 'isolated';
+  if (!relFile) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Missing ?file= parameter');
+    return;
+  }
+  const absTarget = resolveSafeProjectPath(relFile);
+  if (!fileExists(absTarget) || isDir(absTarget)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(`Script not found: ${relFile}`);
+    return;
+  }
+
+  const entryHtml = findEntryHtml(activeProjectPath);
+  let importMapTag = '';
+  let hostHtml = '';
+  if (entryHtml) {
+    try {
+      const rawEntry = fs.readFileSync(path.join(activeProjectPath, entryHtml), 'utf8');
+      const imMatch = rawEntry.match(/<script[^>]*type\s*=\s*["']importmap["'][^>]*>[\s\S]*?<\/script>/i);
+      if (imMatch) importMapTag = imMatch[0];
+      if (mode === 'host') {
+        hostHtml = rawEntry.replace(/<script\b([^>]*)>[\s\S]*?<\/script>/gi, (full, attrs) => {
+          if (/type\s*=\s*["']importmap["']/i.test(attrs)) return full;
+          return '';
+        });
+      }
+    } catch {
+      // fallback to isolated stage
+    }
+  }
+
+  const modUrl = `/tsrun-mod/${relFile.split('/').map(encodeURIComponent).join('/')}?t=${Date.now()}`;
+  const runnerScript = String.raw`
+<style data-tsrun-style="true">
+  .tsr-hud {
+    position: fixed; left: 8px; top: 8px; z-index: 99999;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+    padding: 4px 7px; border-radius: 3px;
+    background: rgba(24,24,24,0.88); border: 1px solid #3c3c3c;
+    color: #e5e5e5; font: 11px "Segoe UI", system-ui, sans-serif;
+  }
+  .tsr-hud button {
+    height: 20px; padding: 0 7px; border-radius: 2px;
+    background: #3e3e3e; color: #eaeaea; border: 1px solid #222;
+    font: 11px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+  }
+  .tsr-hud button:hover { background: #525252; }
+  .tsr-hud button.active { background: #2c5d87; color: #fff; border-color: #3a79c2; }
+  .tsr-cards {
+    width: 100%; height: 100%; overflow: auto; box-sizing: border-box;
+    padding: 44px 16px 16px; display: grid; gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    align-content: start; background: #161616; color: #dcdcdc;
+    font: 12px "Segoe UI", system-ui, sans-serif;
+  }
+  .tsr-card {
+    background: #242424; border: 1px solid #363636; border-radius: 3px;
+    padding: 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .tsr-swatch { height: 26px; border-radius: 2px; border: 1px solid #111; }
+  .tsr-bar { height: 6px; background: #171717; border-radius: 2px; overflow: hidden; }
+  .tsr-bar > div { height: 100%; background: #3a79c2; }
+  .tsr-tex { width: 100%; height: 150px; object-fit: contain; background: #111; border: 1px solid #333; }
+  .tsr-err {
+    max-width: 680px; margin: 24px; padding: 14px 16px;
+    background: #2d1818; border: 1px solid #7c2c2c; border-radius: 3px;
+    color: #ffb4b4; font: 12px Consolas, monospace; white-space: pre-wrap;
+  }
+  .tsr-btn {
+    height: 24px; padding: 0 10px; border-radius: 2px;
+    background: #2c5d87; color: #fff; border: 1px solid #3a79c2;
+    font: 11.5px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+  }
+  .tsr-btn:hover { background: #366f9f; }
+</style>
+<script type="module" data-tsrun-boot="true">
+  const filePath = ${JSON.stringify(relFile)};
+  const modUrl = ${JSON.stringify(modUrl)};
+  const runMode = ${JSON.stringify(mode)};
+  const send = (payload) => {
+    try { window.parent?.postMessage(payload, '*'); } catch {}
+  };
+  let loadedMod = null;
+
+  function summarizeExports(mod) {
+    const out = [];
+    for (const key of Object.keys(mod)) {
+      const val = mod[key];
+      let kind = typeof val;
+      let params = '';
+      if (typeof val === 'function') {
+        const src = Function.prototype.toString.call(val);
+        kind = /^\s*class\b/.test(src) ? 'class' : 'function';
+        const pm = src.match(/\(([^)]*)\)/);
+        if (pm) params = pm[1].trim().slice(0, 60);
+      } else if (val === null) {
+        kind = 'null';
+      } else if (Array.isArray(val)) {
+        kind = 'array(' + val.length + ')';
+      }
+      out.push({ name: key, kind, params });
+    }
+    return out;
+  }
+
+  function safeStr(v) {
+    if (v === undefined) return 'undefined';
+    if (v === null) return 'null';
+    if (typeof v === 'string') return v;
+    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+    try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+  }
+
+  function addHud(label, buttons = []) {
+    let hud = document.getElementById('__tsr_hud__');
+    if (!hud) {
+      hud = document.createElement('div');
+      hud.id = '__tsr_hud__';
+      hud.className = 'tsr-hud';
+      document.body.appendChild(hud);
+    }
+    hud.innerHTML = '';
+    const title = document.createElement('strong');
+    title.textContent = label;
+    title.style.marginRight = '6px';
+    hud.appendChild(title);
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.textContent = b.label;
+      if (b.active) el.className = 'active';
+      el.addEventListener('click', () => {
+        if (b.group) hud.querySelectorAll('button[data-grp="' + b.group + '"]').forEach((x) => x.classList.remove('active'));
+        if (b.group) el.classList.add('active');
+        b.onClick();
+      });
+      if (b.group) el.dataset.grp = b.group;
+      hud.appendChild(el);
+    }
+    return hud;
+  }
+
+  // ---- Generic Smart Visual Showcase Runners ----
+  function findThreeStyleFns(mod) {
+    const stylizers = [];
+    const matAppliers = [];
+    const matFactories = [];
+    const objFactories = [];
+    const directObjs = [];
+    const directMats = [];
+    for (const [k, v] of Object.entries(mod)) {
+      if (v && typeof v === 'object') {
+        if (v.isObject3D) directObjs.push([k, v]);
+        else if (v.isMaterial) directMats.push([k, v]);
+        continue;
+      }
+      if (typeof v !== 'function' || /^\s*class\b/.test(Function.prototype.toString.call(v))) continue;
+      if (/^stylize|stylize.*(?:mesh|proto|obj|model|group)/i.test(k)) stylizers.push([k, v]);
+      else if (/^apply.*(?:shader|toon|cel|style|material)/i.test(k)) matAppliers.push([k, v]);
+      else if (/^(?:create|make|get|build).*material/i.test(k)) matFactories.push([k, v]);
+      else if (/^(?:create|make|build).*(?:mesh|model|proto|obj|group|car|tree|prop)/i.test(k) && v.length === 0) objFactories.push([k, v]);
+    }
+    return { stylizers, matAppliers, matFactories, objFactories, directObjs, directMats };
+  }
+
+  async function runThreeShowcase(mod) {
+    const found = findThreeStyleFns(mod);
+    const hasAny =
+      found.stylizers.length ||
+      found.matAppliers.length ||
+      found.matFactories.length ||
+      found.objFactories.length ||
+      found.directObjs.length ||
+      found.directMats.length;
+    if (!hasAny) return false;
+
+    let THREE;
+    try {
+      THREE = await import('three');
+    } catch (e) {
+      console.warn('Could not import "three" for 3D showcase:', e.message);
+      return false;
+    }
+
+    const stage = document.getElementById('tsrun-stage') || document.body;
+    stage.innerHTML = '';
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:100%;height:100%;display:block;';
+    stage.appendChild(canvas);
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#22324d');
+    scene.fog = new THREE.Fog('#22324d', 10, 26);
+
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
+    camera.position.set(0, 2.2, 5.2);
+    camera.lookAt(0, 0.65, 0);
+
+    scene.add(new THREE.HemisphereLight('#c4d8ff', '#5d6b8a', 0.9));
+    const sun = new THREE.DirectionalLight('#fff1d6', 2.2);
+    sun.position.set(5, 8, 5);
+    sun.castShadow = true;
+    scene.add(sun);
+    scene.add(new THREE.GridHelper(16, 16, '#3a547a', '#2c3d59'));
+
+    let label = filePath;
+    let activePreset = 'vehicle';
+    let outlineOn = true;
+
+    const buildShowcaseGroup = () => {
+      const old = scene.getObjectByName('__tsr_showcase__');
+      if (old) scene.remove(old);
+      const grp = new THREE.Group();
+      grp.name = '__tsr_showcase__';
+
+      // Direct exported Object3D or 0-arg Object3D factory
+      if (found.directObjs.length) {
+        const [k, obj] = found.directObjs[0];
+        label = k;
+        grp.add(obj.clone ? obj.clone(true) : obj);
+        scene.add(grp);
+        return grp;
+      }
+      if (found.objFactories.length) {
+        try {
+          const [k, fn] = found.objFactories[0];
+          const res = fn();
+          if (res && res.isObject3D) {
+            label = k + '()';
+            grp.add(res);
+            scene.add(grp);
+            return grp;
+          }
+        } catch (err) {
+          console.warn('Object3D factory skipped:', err.message);
+        }
+      }
+
+      // Direct exported Material or 0-arg Material factory
+      let customMat = found.directMats[0]?.[1] || null;
+      if (!customMat && found.matFactories.length) {
+        try {
+          const res = found.matFactories[0][1]();
+          if (res && res.isMaterial) {
+            customMat = res;
+            label = found.matFactories[0][0] + '()';
+          }
+        } catch (err) {
+          console.warn('Material factory skipped:', err.message);
+        }
+      } else if (customMat) {
+        label = found.directMats[0][0];
+      }
+
+      // Default 3D showcase subject (box + cabin + wheels + sphere)
+      const bodyMat = customMat || new THREE.MeshStandardMaterial({ color: '#e82b31', roughness: 0.5, metalness: 0.1 });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 2.3), bodyMat);
+      body.position.set(0, 0.55, 0);
+      body.castShadow = true;
+      grp.add(body);
+
+      const cabin = new THREE.Mesh(
+        new THREE.BoxGeometry(1.22, 0.5, 1.15),
+        customMat || new THREE.MeshStandardMaterial({ color: '#f5f5f5', roughness: 0.45 }),
+      );
+      cabin.position.set(0, 1.1, -0.15);
+      cabin.castShadow = true;
+      grp.add(cabin);
+
+      const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 14);
+      wheelGeo.rotateZ(Math.PI / 2);
+      const wheelMat = customMat || new THREE.MeshStandardMaterial({ color: '#2b2d38', roughness: 0.85 });
+      for (const [wx, wz] of [[-0.82, 0.72], [0.82, 0.72], [-0.82, -0.72], [0.82, -0.72]]) {
+        const w = new THREE.Mesh(wheelGeo, wheelMat);
+        w.position.set(wx, 0.32, wz);
+        grp.add(w);
+      }
+
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.42, 18, 14),
+        customMat || new THREE.MeshStandardMaterial({ color: '#ffc82c', roughness: 0.4 }),
+      );
+      orb.position.set(1.65, 0.48, -0.4);
+      grp.add(orb);
+
+      if (found.stylizers.length) {
+        const [k, fn] = found.stylizers[0];
+        label = k + '()';
+        try {
+          fn(grp, activePreset, { outline: outlineOn });
+        } catch {
+          try { fn(grp); } catch (e2) { console.error('Stylizer error:', e2); }
+        }
+      } else if (found.matAppliers.length) {
+        const [k, fn] = found.matAppliers[0];
+        label = k + '()';
+        grp.traverse((o) => {
+          if (o.isMesh && o.material?.isMeshStandardMaterial) {
+            try { fn(o.material, activePreset); } catch { try { fn(o.material); } catch {} }
+          }
+        });
+      }
+
+      scene.add(grp);
+      return grp;
+    };
+
+    buildShowcaseGroup();
+    let yaw = 0.55;
+    let pitch = 0.22;
+    let dragging = false;
+    let lx = 0, ly = 0;
+
+    canvas.addEventListener('mousedown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; });
+    window.addEventListener('mouseup', () => { dragging = false; });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      yaw += (e.clientX - lx) * 0.012;
+      pitch = Math.max(-0.2, Math.min(1.1, pitch + (e.clientY - ly) * 0.01));
+      lx = e.clientX; ly = e.clientY;
+    });
+
+    const buttons = [];
+    if (found.stylizers.length || found.matAppliers.length) {
+      for (const p of ['vehicle', 'prop', 'ground', 'road', 'ice']) {
+        buttons.push({
+          label: p,
+          group: 'preset',
+          active: p === activePreset,
+          onClick: () => { activePreset = p; buildShowcaseGroup(); },
+        });
+      }
+      if (found.stylizers.length) {
+        buttons.push({
+          label: 'Outline: ON',
+          active: true,
+          onClick: () => {
+            outlineOn = !outlineOn;
+            buildShowcaseGroup();
+            const btn = document.querySelector('#__tsr_hud__ button:last-child');
+            if (btn) { btn.textContent = outlineOn ? 'Outline: ON' : 'Outline: OFF'; btn.classList.toggle('active', outlineOn); }
+          },
+        });
+      }
+    }
+    addHud('3D Live: ' + label, buttons);
+
+    const resize = () => {
+      const w = Math.max(1, stage.clientWidth || window.innerWidth);
+      const h = Math.max(1, stage.clientHeight || window.innerHeight);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    window.addEventListener('resize', resize);
+    resize();
+
+    const loop = () => {
+      if (!dragging) yaw += 0.008;
+      const dist = 5.4;
+      camera.position.set(Math.sin(yaw) * Math.cos(pitch) * dist, 1.0 + Math.sin(pitch) * dist, Math.cos(yaw) * Math.cos(pitch) * dist);
+      camera.lookAt(0.25, 0.7, 0);
+      renderer.render(scene, camera);
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+    console.info('[TS Run] Live Three.js preview via ' + label + ' — drag to orbit.');
+    return true;
+  }
+
+  function runGenericTextureShowcase(mod) {
+    const collected = [];
+    const pushIfCanvasOrTex = (key, val) => {
+      if (!val) return;
+      if (val instanceof HTMLCanvasElement) {
+        collected.push({ key, canvas: val });
+      } else if (val?.image instanceof HTMLCanvasElement) {
+        collected.push({ key, canvas: val.image });
+      } else if (typeof val === 'object' && !Array.isArray(val) && !val.isObject3D) {
+        for (const [subK, subV] of Object.entries(val)) {
+          if (subV instanceof HTMLCanvasElement) collected.push({ key: key + '.' + subK, canvas: subV });
+          else if (subV?.image instanceof HTMLCanvasElement) collected.push({ key: key + '.' + subK, canvas: subV.image });
+        }
+      }
+    };
+
+    for (const [k, v] of Object.entries(mod)) {
+      if (v instanceof HTMLCanvasElement || v?.image instanceof HTMLCanvasElement) {
+        pushIfCanvasOrTex(k, v);
+      } else if (typeof v === 'function' && v.length === 0 && /texture|tex|noise|gradient|sprite|atlas/i.test(k) && !/^\s*class\b/.test(Function.prototype.toString.call(v))) {
+        try {
+          pushIfCanvasOrTex(k + '()', v());
+        } catch (err) {
+          console.warn('Texture factory ' + k + '() skipped:', err.message);
+        }
+      }
+    }
+    if (collected.length === 0) return false;
+
+    const stage = document.getElementById('tsrun-stage') || document.body;
+    stage.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'tsr-cards';
+    for (const item of collected.slice(0, 32)) {
+      const card = document.createElement('div');
+      card.className = 'tsr-card';
+      const title = document.createElement('strong');
+      title.textContent = item.key;
+      const preview = document.createElement('img');
+      preview.className = 'tsr-tex';
+      preview.src = item.canvas.toDataURL();
+      const meta = document.createElement('span');
+      meta.style.cssText = 'font-size:10.5px;color:#9a9a9a;';
+      meta.textContent = item.canvas.width + '×' + item.canvas.height + ' px';
+      card.append(title, preview, meta);
+      wrap.appendChild(card);
+    }
+    stage.appendChild(wrap);
+    addHud('Textures: ' + filePath + ' (' + collected.length + ')');
+    console.info('[TS Run] Rendered ' + collected.length + ' generated texture/canvas output(s).');
+    return true;
+  }
+
+  function runCatalogShowcase(mod) {
+    const arrEntry = Object.entries(mod).find(([, v]) => Array.isArray(v) && v.length > 0 && typeof v[0] === 'object');
+    if (!arrEntry) return false;
+    const [arrName, list] = arrEntry;
+    const stage = document.getElementById('tsrun-stage') || document.body;
+    stage.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'tsr-cards';
+    for (const item of list.slice(0, 24)) {
+      const card = document.createElement('div');
+      card.className = 'tsr-card';
+      const title = document.createElement('strong');
+      title.textContent = item.name || item.title || item.id || 'Item';
+      card.appendChild(title);
+      if (item.accentColor) {
+        const sw = document.createElement('div');
+        sw.className = 'tsr-swatch';
+        sw.style.background = item.secondaryColor
+          ? 'linear-gradient(90deg,' + item.accentColor + ',' + item.secondaryColor + ')'
+          : item.accentColor;
+        card.appendChild(sw);
+      }
+      if (item.tagline) {
+        const p = document.createElement('div');
+        p.style.cssText = 'font-size:11px;color:#aaa;';
+        p.textContent = item.tagline;
+        card.appendChild(p);
+      }
+      if (item.stats && typeof item.stats === 'object') {
+        for (const [k, v] of Object.entries(item.stats)) {
+          const row = document.createElement('div');
+          row.style.cssText = 'font-size:10.5px;color:#bbb;display:flex;justify-content:space-between;';
+          row.innerHTML = '<span>' + k.toUpperCase() + '</span><span>' + v + '</span>';
+          const bar = document.createElement('div');
+          bar.className = 'tsr-bar';
+          const fill = document.createElement('div');
+          fill.style.width = Math.max(0, Math.min(100, Number(v) || 0)) + '%';
+          if (item.accentColor) fill.style.background = item.accentColor;
+          bar.appendChild(fill);
+          card.append(row, bar);
+        }
+      }
+      wrap.appendChild(card);
+    }
+    stage.appendChild(wrap);
+    addHud('Data: ' + arrName + ' (' + list.length + ')');
+    console.info('[TS Run] Displayed ' + list.length + ' item(s) from ' + arrName + '.');
+    return true;
+  }
+
+  function runAudioShowcase(mod) {
+    const clsEntry = Object.entries(mod).find(([k, v]) => typeof v === 'function' && /audio|sound/i.test(k) && /^\s*class\b/.test(Function.prototype.toString.call(v)));
+    if (!clsEntry) return false;
+    const [clsName, Cls] = clsEntry;
+    const inst = new Cls();
+    window.__tsrun_instance = inst;
+    const methods = Object.getOwnPropertyNames(Cls.prototype).filter((m) => m !== 'constructor' && typeof inst[m] === 'function');
+    const stage = document.getElementById('tsrun-stage') || document.body;
+    stage.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'tsr-cards';
+    for (const m of methods) {
+      const card = document.createElement('div');
+      card.className = 'tsr-card';
+      const title = document.createElement('strong');
+      title.textContent = m + '()';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tsr-btn';
+      btn.textContent = '▶ Call';
+      btn.addEventListener('click', async () => {
+        try {
+          const r = await inst[m]();
+          console.info(clsName + '.' + m + '() →', r);
+        } catch (err) {
+          console.error(clsName + '.' + m + '() failed:', err);
+        }
+      });
+      card.append(title, btn);
+      wrap.appendChild(card);
+    }
+    stage.appendChild(wrap);
+    addHud('Audio Tester: ' + clsName);
+    console.info('[TS Run] Instantiated ' + clsName + ' with ' + methods.length + ' method(s).');
+    return true;
+  }
+
+  function runUiClassShowcase(mod) {
+    const clsEntry = Object.entries(mod).find(([k, v]) => typeof v === 'function' && /ui/i.test(k) && /^\s*class\b/.test(Function.prototype.toString.call(v)));
+    if (!clsEntry) return false;
+    if (runMode !== 'host') {
+      const stage = document.getElementById('tsrun-stage') || document.body;
+      stage.innerHTML = '<div class="tsr-err">This script (' + filePath + ') controls the game\'s real HTML DOM.\nSwitch the dropdown above to "With Game HTML" and click ▶ Run TS to see it live!</div>';
+      return true;
+    }
+    const [clsName, Cls] = clsEntry;
+    const noop = () => {};
+    const callbacks = new Proxy({}, { get: () => noop });
+    try {
+      const inst = new Cls(callbacks);
+      window.__tsrun_instance = inst;
+      if (typeof inst.setScreen === 'function') {
+        addHud('UI Live: ' + clsName, ['title', 'playing', 'pause', 'countdown', 'results'].map((scr) => ({
+          label: scr,
+          group: 'scr',
+          active: scr === 'title',
+          onClick: () => { inst.setScreen(scr); console.info(clsName + '.setScreen(' + JSON.stringify(scr) + ')'); },
+        })));
+      }
+      console.info('[TS Run] Instantiated ' + clsName + ' against Game HTML.');
+    } catch (err) {
+      console.error('Could not instantiate ' + clsName + ':', err);
+    }
+    return true;
+  }
+
+  function showSummaryCard(exportsList) {
+    const stage = document.getElementById('tsrun-stage');
+    if (!stage) return;
+    // Keep canvas if the script itself drew on it
+    const c = document.getElementById('game-canvas');
+    if (c && c.getContext) {
+      // Leave canvas alone if user is running main/game entry
+      if (/(?:main|game|index)\.(?:ts|js|mjs)$/i.test(filePath)) return;
+    }
+    stage.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'tsr-cards';
+    if (exportsList.length === 0) {
+      const card = document.createElement('div');
+      card.className = 'tsr-card';
+      card.innerHTML = '<strong>Executed ' + filePath + '</strong><div style="font-size:11px;color:#9a9a9a;">Top-level code ran with no exports. Check Script Output below for logs.</div>';
+      wrap.appendChild(card);
+    } else {
+      for (const ex of exportsList) {
+        const card = document.createElement('div');
+        card.className = 'tsr-card';
+        const title = document.createElement('strong');
+        title.textContent = ex.name + (ex.params ? '(' + ex.params + ')' : '');
+        const kind = document.createElement('span');
+        kind.style.cssText = 'font-size:10.5px;color:#89c4f8;';
+        kind.textContent = ex.kind;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tsr-btn';
+        btn.textContent = ex.kind === 'function' || ex.kind === 'class' ? '▶ Run Export' : 'Inspect Value';
+        btn.addEventListener('click', () => {
+          window.postMessage({ type: 'tsrun:call', name: ex.name, args: [] }, '*');
+        });
+        card.append(title, kind, btn);
+        wrap.appendChild(card);
+      }
+    }
+    stage.appendChild(wrap);
+    addHud('Module: ' + filePath);
+  }
+
+  window.addEventListener('message', async (ev) => {
+    const d = ev.data;
+    if (!d || d.type !== 'tsrun:call') return;
+    if (!loadedMod) {
+      send({ type: 'tsrun:callResult', name: d.name, ok: false, result: 'Module not loaded yet.' });
+      return;
+    }
+    const target = loadedMod[d.name];
+    if (target === undefined) {
+      send({ type: 'tsrun:callResult', name: d.name, ok: false, result: 'Export not found: ' + d.name });
+      return;
+    }
+    try {
+      const args = Array.isArray(d.args) ? d.args : [];
+      if (typeof target === 'function') {
+        const src = Function.prototype.toString.call(target);
+        const isClass = /^\s*class\b/.test(src);
+        const res = isClass ? new target(...args) : await target(...args);
+        window.__tsrun_last = res;
+        send({ type: 'tsrun:callResult', name: d.name, ok: true, result: safeStr(res) });
+      } else {
+        window.__tsrun_last = target;
+        send({ type: 'tsrun:callResult', name: d.name, ok: true, result: safeStr(target) });
+      }
+    } catch (err) {
+      send({ type: 'tsrun:callResult', name: d.name, ok: false, result: String(err?.stack || err) });
+    }
+  });
+
+  const t0 = performance.now();
+  try {
+    loadedMod = await import(modUrl);
+    window.__tsrun_mod = loadedMod;
+    const ms = (performance.now() - t0).toFixed(1);
+    const exportsList = summarizeExports(loadedMod);
+    send({ type: 'tsrun:loaded', file: filePath, ok: true, ms, exports: exportsList });
+
+    // Auto-run generic visual showcase matching what this module provides
+    const handled =
+      (await runThreeShowcase(loadedMod)) ||
+      runGenericTextureShowcase(loadedMod) ||
+      runCatalogShowcase(loadedMod) ||
+      runAudioShowcase(loadedMod) ||
+      runUiClassShowcase(loadedMod);
+    if (!handled) showSummaryCard(exportsList);
+  } catch (err) {
+    const errText = String(err?.stack || err);
+    const stage = document.getElementById('tsrun-stage') || document.body;
+    const box = document.createElement('div');
+    box.className = 'tsr-err';
+    box.textContent = 'Failed to run ' + filePath + ':\n\n' + errText;
+    stage.innerHTML = '';
+    stage.appendChild(box);
+    send({ type: 'tsrun:loaded', file: filePath, ok: false, error: errText, exports: [] });
+  }
+</script>`;
+
+  let finalHtml;
+  if (mode === 'host' && hostHtml) {
+    const baseHref = `/preview/${entryHtml && entryHtml.includes('/') ? entryHtml.slice(0, entryHtml.lastIndexOf('/') + 1) : ''}`;
+    let html = hostHtml;
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n<base href="${baseHref}" />`);
+    }
+    finalHtml = /<\/body>/i.test(html)
+      ? html.replace(/<\/body>/i, `${runnerScript}\n</body>`)
+      : `${html}\n${runnerScript}`;
+  } else {
+    finalHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <base href="/preview/" />
+  ${importMapTag}
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #141414;
+      color: #d4d4d4;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #tsrun-stage {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    #game-canvas {
+      max-width: 100%;
+      max-height: 100%;
+      background: #1b1b1b;
+      border: 1px solid #2e2e2e;
+    }
+  </style>
+</head>
+<body>
+  <div id="tsrun-stage">
+    <canvas id="game-canvas" width="640" height="360"></canvas>
+  </div>
+  ${runnerScript}
+</body>
+</html>`;
+  }
+
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(injectPreviewBridge(finalHtml));
 }
 
 function browseFolderNative() {
@@ -2667,6 +3384,16 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const ok = openFolderInExplorer(body.path || activeProjectPath);
       sendJson(res, ok ? 200 : 404, { ok });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/preview-ts-run') {
+      serveTsRunPage(req, res, reqUrl);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/tsrun-mod/')) {
+      servePreview(req, res, pathname, { forceTs: true, prefix: '/tsrun-mod/' });
       return;
     }
 

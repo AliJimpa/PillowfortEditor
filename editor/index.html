@@ -60,6 +60,7 @@
             <span class="tab-dirty" id="code-dirty-dot" style="display:none;">●</span>
           </button>
           <button class="panel-tab" data-view="refs" type="button">References</button>
+          <button class="panel-tab" data-view="tsrun" type="button">Playground</button>
           <button class="panel-tab active" data-view="scene" type="button">3D</button>
           <button class="panel-tab" data-view="ui" type="button">UI</button>
           <button class="panel-tab" data-view="game" type="button">Game</button>
@@ -110,6 +111,78 @@
                 <div class="refs-graph-hint">Click node to focus · Double-click to open · Left = Used By · Right = Depends On</div>
               </div>
               <div id="refs-list-wrap" class="refs-list-wrap" style="display:none;"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TS RUN (SINGLE TYPESCRIPT / JS ISOLATED RUNNER) -->
+        <section class="view-pane" id="view-tsrun">
+          <div class="sub-toolbar">
+            <div class="sub-group" style="min-width:0;">
+              <select id="tsrun-file-select" title="Select TypeScript or JavaScript file to run" style="max-width:220px; height:20px;">
+                <option value="">— No scripts —</option>
+              </select>
+              <select id="tsrun-mode-select" title="Choose stage environment for running this script" style="height:20px;">
+                <option value="isolated">Isolated Stage</option>
+                <option value="host">With Game HTML</option>
+              </select>
+              <div class="tb-divider" style="height:14px;"></div>
+              <button class="primary" id="btn-tsrun-run" type="button" style="height:20px;" title="Run only the selected script">▶ Run TS</button>
+              <button class="btn-flat" id="btn-tsrun-reload" type="button" disabled title="Re-run selected script">↻</button>
+              <button class="btn-flat" id="btn-tsrun-stop" type="button" disabled title="Stop running script">■ Stop</button>
+            </div>
+            <div class="sub-group">
+              <span id="tsrun-status" class="badge info">Idle</span>
+              <button class="btn-flat" id="btn-tsrun-open-code" type="button" disabled title="Open selected script in Code tab">Code</button>
+              <button class="btn-flat" id="btn-tsrun-refresh" type="button" title="Refresh project script list">↻ Files</button>
+            </div>
+          </div>
+
+          <div class="tsrun-layout">
+            <aside class="tsrun-sidebar">
+              <div class="tsrun-side-pane tsrun-files-pane">
+                <div class="hierarchy-header">
+                  <span>Project Scripts</span>
+                  <span id="tsrun-files-count" class="badge info">0</span>
+                </div>
+                <div class="ui-hier-filter">
+                  <input type="text" id="tsrun-search" placeholder="Filter .ts / .js files…" />
+                </div>
+                <div class="hierarchy-list" id="tsrun-files-list">
+                  <div class="fm-empty" style="padding:10px 8px; font-size:11px;">No TypeScript / JS files found.</div>
+                </div>
+              </div>
+
+              <div class="tsrun-side-pane tsrun-exports-pane">
+                <div class="hierarchy-header">
+                  <span>Exports</span>
+                  <span id="tsrun-exports-count" class="badge info">0</span>
+                </div>
+                <div class="ui-hier-filter">
+                  <input type="text" id="tsrun-export-args" placeholder="Args JSON (e.g. 10, &quot;hi&quot;)" title="Optional comma-separated arguments passed when running an export" />
+                </div>
+                <div class="hierarchy-list" id="tsrun-exports-list">
+                  <div class="fm-empty" style="padding:10px 8px; font-size:11px;">Run a script to see &amp; call its exports.</div>
+                </div>
+              </div>
+            </aside>
+
+            <div class="tsrun-main">
+              <div class="tsrun-view-wrap">
+                <iframe id="tsrun-frame" sandbox="allow-scripts allow-same-origin allow-modals allow-pointer-lock" title="Single TS Script Live View"></iframe>
+                <div class="ui-empty-overlay" id="tsrun-empty">
+                  <div>Select a <strong>.ts / .js</strong> file on the left and click <strong>▶ Run TS</strong> to run just that script and watch what happens live.</div>
+                </div>
+              </div>
+              <div class="tsrun-log-pane">
+                <div class="ui-source-header">
+                  <span style="font-weight:600; color:var(--u-text-bright);">Script Output</span>
+                  <button class="btn-flat" id="btn-tsrun-clear-log" type="button" style="height:18px; padding:0 6px; font-size:10.5px;">Clear</button>
+                </div>
+                <div class="tsrun-log-body" id="tsrun-log-body">
+                  <div class="mono-small" style="padding:6px 8px; color:var(--u-text-dim);">Ready. Logs, return values, and runtime errors for this script will appear here.</div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -206,9 +279,6 @@
         <section class="view-pane" id="view-ui">
           <div class="sub-toolbar">
             <div class="sub-group">
-              <select id="ui-file-select" title="Select HTML or CSS file" style="max-width:190px; height:20px;">
-                <option value="">— No UI files —</option>
-              </select>
               <select id="ui-overlay-select" title="Switch preview overlay or screen (preview only — never modifies saved HTML)" style="max-width:185px; height:20px;">
                 <option value="">Overlay: Default</option>
               </select>
