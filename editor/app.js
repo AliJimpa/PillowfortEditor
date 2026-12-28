@@ -96,6 +96,13 @@ const els = {
   codeHighlight: document.getElementById('code-highlight'),
 
   uiLayout: document.getElementById('ui-layout'),
+  uiSidebar: document.getElementById('ui-sidebar'),
+  uiFilesPane: document.getElementById('ui-files-pane'),
+  uiHierPane: document.getElementById('ui-hier-pane'),
+  uiFilesHeader: document.getElementById('ui-files-header'),
+  uiHierHeader: document.getElementById('ui-hier-header'),
+  uiSidebarSplitV: document.getElementById('ui-sidebar-split-v'),
+  uiSidebarSplitH: document.getElementById('ui-sidebar-split-h'),
   uiStageViewport: document.getElementById('ui-stage-viewport'),
   uiSplitHandle: document.getElementById('ui-split-handle'),
   uiSourcePane: document.getElementById('ui-source-pane'),
@@ -107,10 +114,13 @@ const els = {
   btnUiFormat: document.getElementById('btn-ui-format'),
   btnUiApplyHtml: document.getElementById('btn-ui-apply-html'),
   btnUiShowHead: document.getElementById('btn-ui-show-head'),
+  btnUiShowAll: document.getElementById('btn-ui-show-all'),
+  btnUiShowHidden: document.getElementById('btn-ui-show-hidden'),
   uiHierSearch: document.getElementById('ui-hier-search'),
   uiAddTagSelect: document.getElementById('ui-add-tag-select'),
   btnUiAddTag: document.getElementById('btn-ui-add-tag'),
   uiFileSelect: document.getElementById('ui-file-select'),
+  uiOverlaySelect: document.getElementById('ui-overlay-select'),
   uiFilesCount: document.getElementById('ui-files-count'),
   uiFilesList: document.getElementById('ui-files-list'),
   uiHierCount: document.getElementById('ui-hier-count'),
@@ -1594,6 +1604,10 @@ let uiHighlightEnabled = true;
 let uiDirty = false;
 let uiViewMode = 'split'; // 'design' | 'split' | 'html'
 let uiShowHead = true;
+let uiForceShowHidden = false;
+let uiDetectedOverlays = []; // [{ idx, label, isCssHidden, origDisplay }]
+let uiActiveOverlayIdx = null;
+const uiLayerStates = new Map(); // idx -> 'hidden' | 'ghost' (preview-only; never written to HTML)
 let uiHierFilter = '';
 let uiSourceSyncTimer = null;
 let uiSourceHasPendingEdit = false;
@@ -2175,6 +2189,167 @@ function buildPreviewSrcdoc(sourceDoc, htmlPath) {
   return '<!doctype html>\n' + clone.outerHTML;
 }
 
+function updateUiShowAllButton() {
+  if (!els.btnUiShowAll) return;
+  const count = uiLayerStates.size;
+  if (count > 0) {
+    els.btnUiShowAll.style.display = 'inline-flex';
+    els.btnUiShowAll.textContent = `Show All (${count})`;
+  } else {
+    els.btnUiShowAll.style.display = 'none';
+  }
+}
+
+const UI_OVERLAY_NAME_RE = /\b(overlay|modal|screen|popup|dialog|pause|results|gameover|game-over|title|menu|countdown|hud|toast|vignette|hints?|item-btn|new-best)\b/i;
+
+function detectUiOverlays() {
+  const fdoc = els.uiPreviewFrame?.contentDocument;
+  const fwin = els.uiPreviewFrame?.contentWindow;
+  uiDetectedOverlays = [];
+  if (!fdoc || !fwin || !els.uiOverlaySelect) return;
+
+  // Measure real CSS state WITHOUT our preview override style applied
+  const prevStyle = fdoc.getElementById('__pf-ui-layer-vis__');
+  if (prevStyle) prevStyle.disabled = true;
+
+  const detectedSet = new Set();
+  for (const item of uiElementsList) {
+    if (!item.isVisual || item.el.tagName === 'BODY') continue;
+    const pEl = fdoc.querySelector(`[data-ui-idx="${item.idx}"]`);
+    if (!pEl) continue;
+    const cs = fwin.getComputedStyle(pEl);
+    const isCssHidden =
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      parseFloat(cs.opacity) <= 0.01 ||
+      item.el.hasAttribute('hidden');
+
+    const ident = `${item.el.id || ''} ${item.el.getAttribute('class') || ''}`;
+    const isSemanticOverlay = UI_OVERLAY_NAME_RE.test(ident);
+    if (!isCssHidden && !isSemanticOverlay) continue;
+
+    // Avoid listing trivial children whose parent is already an overlay unless the child itself is hidden with an id
+    const hasOverlayParent = Array.from(detectedSet).some((pIdx) => {
+      const pItem = uiElementsList[pIdx];
+      return pItem && pItem.el.contains(item.el);
+    });
+    if (hasOverlayParent && !(isCssHidden && item.el.id)) continue;
+
+    detectedSet.add(item.idx);
+    uiDetectedOverlays.push({
+      idx: item.idx,
+      label: item.label,
+      isCssHidden,
+      origDisplay: cs.display,
+      el: item.el,
+    });
+  }
+
+  if (prevStyle) prevStyle.disabled = false;
+
+  // Keep active overlay valid after HTML edits if possible
+  if (uiActiveOverlayIdx !== null && !uiDetectedOverlays.some((o) => o.idx === uiActiveOverlayIdx)) {
+    uiActiveOverlayIdx = null;
+  }
+
+  const sel = els.uiOverlaySelect;
+  sel.innerHTML = '<option value="">Overlay: Default</option>';
+  if (uiDetectedOverlays.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = `Detected Overlays (${uiDetectedOverlays.length})`;
+    for (const ov of uiDetectedOverlays) {
+      const opt = document.createElement('option');
+      opt.value = String(ov.idx);
+      opt.textContent = `${ov.isCssHidden ? '⊘ ' : '● '}${ov.label}`;
+      opt.title = ov.isCssHidden ? 'Hidden by CSS/HTML — select to preview & edit' : 'Visible overlay/screen';
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+  sel.value = uiActiveOverlayIdx !== null ? String(uiActiveOverlayIdx) : '';
+}
+
+function applyUiLayerVisibilityStyles() {
+  const fdoc = els.uiPreviewFrame?.contentDocument;
+  if (!fdoc) return;
+  let styleEl = fdoc.getElementById('__pf-ui-layer-vis__');
+  const rules = [];
+  if (uiForceShowHidden) {
+    rules.push('[hidden] { display: revert !important; visibility: visible !important; }');
+  }
+
+  // Active Overlay Isolation (#1 Overlays Switcher Dropdown — 100% preview-only)
+  if (uiActiveOverlayIdx !== null) {
+    const activeOv = uiDetectedOverlays.find((o) => o.idx === uiActiveOverlayIdx);
+    const activeEl = activeOv?.el || uiElementsList.find((x) => x.idx === uiActiveOverlayIdx)?.el || null;
+    if (activeEl) {
+      // Hide sibling/other detected overlays that are not ancestors or descendants of active overlay
+      for (const ov of uiDetectedOverlays) {
+        if (ov.idx === uiActiveOverlayIdx) continue;
+        if (ov.el.contains(activeEl) || activeEl.contains(ov.el)) continue;
+        rules.push(`[data-ui-idx="${ov.idx}"] { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }`);
+      }
+      // Force-show the chosen overlay and any hidden ancestors up to <body>
+      let cur = activeEl;
+      while (cur && cur.tagName !== 'BODY') {
+        const curItem = uiElementsList.find((x) => x.el === cur);
+        if (curItem) {
+          const ovInfo = uiDetectedOverlays.find((o) => o.idx === curItem.idx);
+          const needsDisplay = ovInfo?.origDisplay === 'none' || cur.hasAttribute('hidden');
+          const dispRule = needsDisplay ? ' display: flex !important;' : '';
+          rules.push(`[data-ui-idx="${curItem.idx}"] {${dispRule} opacity: 1 !important; visibility: visible !important; pointer-events: auto !important; }`);
+        }
+        cur = cur.parentElement;
+      }
+    }
+  }
+
+  for (const [idx, mode] of uiLayerStates.entries()) {
+    if (mode === 'hidden') {
+      rules.push(`[data-ui-idx="${idx}"] { display: none !important; }`);
+    } else if (mode === 'ghost') {
+      rules.push(`[data-ui-idx="${idx}"] { opacity: 0.14 !important; pointer-events: none !important; }`);
+    }
+  }
+  if (rules.length === 0) {
+    styleEl?.remove();
+    return;
+  }
+  if (!styleEl) {
+    styleEl = fdoc.createElement('style');
+    styleEl.id = '__pf-ui-layer-vis__';
+    (fdoc.head || fdoc.documentElement).appendChild(styleEl);
+  }
+  styleEl.textContent = rules.join('\n');
+}
+
+function cycleUiLayerState(idx, solo = false) {
+  const item = uiElementsList.find((x) => x.idx === idx);
+  if (!item || item.section !== 'body' || item.el.tagName === 'BODY') return;
+  if (solo) {
+    // Alt+Click: hide sibling elements so only this layer stays visible
+    const parent = item.el.parentElement;
+    if (parent) {
+      for (const sib of uiElementsList) {
+        if (sib.el.parentElement === parent && sib.el !== item.el && sib.isVisual) {
+          uiLayerStates.set(sib.idx, 'hidden');
+        }
+      }
+      uiLayerStates.delete(idx);
+      addLog('editor', 'info', `Soloed UI layer: ${item.label} (preview only)`);
+    }
+  } else {
+    const cur = uiLayerStates.get(idx);
+    if (!cur) uiLayerStates.set(idx, 'hidden');
+    else if (cur === 'hidden') uiLayerStates.set(idx, 'ghost');
+    else uiLayerStates.delete(idx);
+  }
+  updateUiShowAllButton();
+  applyUiLayerVisibilityStyles();
+  renderUiHierarchy();
+  updateUiHighlightOverlay();
+}
+
 function renderUiHierarchy() {
   const q = uiHierFilter.trim().toLowerCase();
   const visible = uiElementsList.filter((item) => {
@@ -2209,7 +2384,8 @@ function renderUiHierarchy() {
       const row = document.createElement('div');
       const isHidden = item.el.hasAttribute('hidden');
       const isNonVisual = !item.isVisual && item.el.tagName !== 'BODY';
-      row.className = `hier-item${uiSelectedIdx === item.idx ? ' active' : ''}${isHidden ? ' hier-hidden' : ''}`;
+      const layerMode = uiLayerStates.get(item.idx) || '';
+      row.className = `hier-item${uiSelectedIdx === item.idx ? ' active' : ''}${isHidden ? ' hier-hidden' : ''}${layerMode ? ` layer-${layerMode}` : ''}`;
       row.dataset.uiidx = String(item.idx);
       row.style.paddingLeft = `${8 + Math.min(8, item.depth) * 10}px`;
       const tag = item.el.tagName.toLowerCase();
@@ -2230,7 +2406,23 @@ function renderUiHierarchy() {
       const snippetHtml = isHidden
         ? '<span class="hier-sub">hidden</span>'
         : (snippet ? `<span class="ui-tag-snippet" title="${escapeHtml(snippet)}">${escapeHtml(snippet)}</span>` : '');
-      row.innerHTML = `${glyphHtml}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tagSpan}${idHtml}${clsHtml}</span>${snippetHtml}`;
+      row.innerHTML = `${glyphHtml}<span class="ui-hier-label-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tagSpan}${idHtml}${clsHtml}</span>${snippetHtml}`;
+      if (item.isVisual && item.el.tagName !== 'BODY') {
+        const eyeBtn = document.createElement('button');
+        eyeBtn.type = 'button';
+        eyeBtn.className = `ui-eye-btn${layerMode ? ` is-${layerMode}` : ''}`;
+        eyeBtn.textContent = layerMode === 'hidden' ? '⊘' : (layerMode === 'ghost' ? '◌' : '◉');
+        eyeBtn.title = layerMode === 'hidden'
+          ? 'Hidden in preview (click for Ghost click-through, Alt+Click to Solo)'
+          : (layerMode === 'ghost'
+            ? 'Ghost / click-through in preview (click to Show, Alt+Click to Solo)'
+            : 'Click: Hide in preview · Again: Ghost click-through · Alt+Click: Solo');
+        eyeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          cycleUiLayerState(item.idx, e.altKey);
+        });
+        row.appendChild(eyeBtn);
+      }
       row.title = `<${tag}${item.el.id ? ` id="${item.el.id}"` : ''}> (${item.section})`;
       row.addEventListener('click', () => selectUiElement(item.idx));
       els.uiHierList.appendChild(row);
@@ -3080,6 +3272,10 @@ async function openUiHtmlFile(relPath) {
     uiSourceDoc = new DOMParser().parseFromString(data.content, 'text/html');
     uiElementsList = buildUiElementsList(uiSourceDoc);
     uiSelectedIdx = null;
+    uiActiveOverlayIdx = null;
+    uiDetectedOverlays = [];
+    uiLayerStates.clear();
+    updateUiShowAllButton();
     uiSourceHasPendingEdit = false;
     setUiSourceStatus('');
     setUiDirty(false);
@@ -3102,16 +3298,25 @@ async function openUiHtmlFile(relPath) {
     els.uiPreviewFrame.onload = () => {
       const fdoc = els.uiPreviewFrame.contentDocument;
       if (fdoc) {
+        detectUiOverlays();
+        applyUiLayerVisibilityStyles();
+        const isClickableUi = (n) => {
+          if (!n?.hasAttribute?.('data-ui-idx')) return false;
+          const idx = Number(n.getAttribute('data-ui-idx'));
+          const mode = uiLayerStates.get(idx);
+          return mode !== 'hidden' && mode !== 'ghost';
+        };
         const findUiTargetAtPoint = (ev) => {
           if (typeof fdoc.elementsFromPoint === 'function') {
             const stack = fdoc.elementsFromPoint(ev.clientX, ev.clientY);
             // Prefer clickable visual elements (img/button/input/svg) over generic wrappers
-            const preferred = stack.find((n) => n.hasAttribute?.('data-ui-idx') && ['IMG', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes(n.tagName));
+            const preferred = stack.find((n) => isClickableUi(n) && ['IMG', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes(n.tagName));
             if (preferred) return preferred;
-            const any = stack.find((n) => n.hasAttribute?.('data-ui-idx'));
+            const any = stack.find((n) => isClickableUi(n));
             if (any) return any;
           }
-          return ev.target?.closest?.('[data-ui-idx]') || null;
+          const fallback = ev.target?.closest?.('[data-ui-idx]') || null;
+          return isClickableUi(fallback) ? fallback : null;
         };
         fdoc.addEventListener('mousemove', (e) => {
           const hit = findUiTargetAtPoint(e);
@@ -3174,6 +3379,19 @@ async function saveUiHtmlFile() {
 els.uiFileSelect.addEventListener('change', () => {
   if (els.uiFileSelect.value) selectUiFile(els.uiFileSelect.value);
 });
+els.uiOverlaySelect?.addEventListener('change', () => {
+  const val = els.uiOverlaySelect.value;
+  uiActiveOverlayIdx = val === '' ? null : Number(val);
+  applyUiLayerVisibilityStyles();
+  if (uiActiveOverlayIdx !== null) {
+    selectUiElement(uiActiveOverlayIdx);
+    const ov = uiDetectedOverlays.find((o) => o.idx === uiActiveOverlayIdx);
+    addLog('editor', 'info', `Previewing overlay: ${ov?.label || uiActiveOverlayIdx} (preview only)`);
+  } else {
+    updateUiHighlightOverlay();
+    addLog('editor', 'info', 'Overlay preview reset to Default.');
+  }
+});
 els.btnUiSave.addEventListener('click', saveUiHtmlFile);
 els.btnUiUndo.addEventListener('click', undoUi);
 els.btnUiRedo.addEventListener('click', redoUi);
@@ -3225,6 +3443,23 @@ els.btnUiShowHead?.addEventListener('click', () => {
   uiShowHead = !uiShowHead;
   els.btnUiShowHead.classList.toggle('active', uiShowHead);
   renderUiHierarchy();
+});
+
+els.btnUiShowAll?.addEventListener('click', () => {
+  uiLayerStates.clear();
+  updateUiShowAllButton();
+  applyUiLayerVisibilityStyles();
+  renderUiHierarchy();
+  updateUiHighlightOverlay();
+  addLog('editor', 'info', 'Restored all UI layers in preview.');
+});
+
+els.btnUiShowHidden?.addEventListener('click', () => {
+  uiForceShowHidden = !uiForceShowHidden;
+  els.btnUiShowHidden.classList.toggle('active', uiForceShowHidden);
+  applyUiLayerVisibilityStyles();
+  updateUiHighlightOverlay();
+  addLog('editor', 'info', uiForceShowHidden ? 'Showing HTML [hidden] elements in preview only.' : 'Respecting HTML [hidden] attribute in preview.');
 });
 
 els.uiHierSearch?.addEventListener('input', () => {
@@ -3313,6 +3548,102 @@ if (els.uiSplitHandle && els.uiStageViewport && els.uiSourcePane && els.uiLayout
     document.body.style.cursor = '';
   });
 }
+
+// Resizable & collapsible UI panel left dock (width + Files/Hierarchy height)
+const UI_SIDEBAR_W_KEY = 'pf_ui_sidebar_w';
+const UI_FILES_PCT_KEY = 'pf_ui_files_pct';
+
+function applyUiSidebarSize({ width, filesPct, persist = true } = {}) {
+  if (typeof width === 'number' && Number.isFinite(width)) {
+    const w = Math.max(150, Math.min(520, Math.round(width)));
+    document.documentElement.style.setProperty('--ui-sidebar-w', `${w}px`);
+    if (persist) try { localStorage.setItem(UI_SIDEBAR_W_KEY, String(w)); } catch {}
+  }
+  if (typeof filesPct === 'number' && Number.isFinite(filesPct)) {
+    const p = Math.max(10, Math.min(82, filesPct));
+    document.documentElement.style.setProperty('--ui-files-pct', `${p.toFixed(1)}%`);
+    if (persist) try { localStorage.setItem(UI_FILES_PCT_KEY, p.toFixed(1)); } catch {}
+  }
+}
+
+try {
+  const savedW = parseFloat(localStorage.getItem(UI_SIDEBAR_W_KEY));
+  const savedP = parseFloat(localStorage.getItem(UI_FILES_PCT_KEY));
+  applyUiSidebarSize({
+    width: Number.isFinite(savedW) ? savedW : undefined,
+    filesPct: Number.isFinite(savedP) ? savedP : undefined,
+    persist: false,
+  });
+} catch {}
+
+if (els.uiSidebarSplitV && els.uiSidebar) {
+  let dragV = false;
+  let startX = 0;
+  let startW = 0;
+  els.uiSidebarSplitV.addEventListener('mousedown', (e) => {
+    dragV = true;
+    startX = e.clientX;
+    startW = els.uiSidebar.getBoundingClientRect().width;
+    els.uiSidebarSplitV.classList.add('dragging');
+    document.body.style.cursor = 'col-resize';
+    e.preventDefault();
+  });
+  els.uiSidebarSplitV.addEventListener('dblclick', () => {
+    applyUiSidebarSize({ width: 232 });
+    updateUiHighlightOverlay();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragV) return;
+    applyUiSidebarSize({ width: startW + (e.clientX - startX) });
+    updateUiHighlightOverlay();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragV) return;
+    dragV = false;
+    els.uiSidebarSplitV.classList.remove('dragging');
+    document.body.style.cursor = '';
+  });
+}
+
+if (els.uiSidebarSplitH && els.uiSidebar && els.uiFilesPane) {
+  let dragH = false;
+  let startY = 0;
+  let startH = 0;
+  let totalH = 0;
+  els.uiSidebarSplitH.addEventListener('mousedown', (e) => {
+    if (els.uiFilesPane.classList.contains('is-collapsed') || els.uiHierPane?.classList.contains('is-collapsed')) return;
+    dragH = true;
+    startY = e.clientY;
+    startH = els.uiFilesPane.getBoundingClientRect().height;
+    totalH = els.uiSidebar.getBoundingClientRect().height;
+    els.uiSidebarSplitH.classList.add('dragging');
+    document.body.style.cursor = 'row-resize';
+    e.preventDefault();
+  });
+  els.uiSidebarSplitH.addEventListener('dblclick', () => {
+    applyUiSidebarSize({ filesPct: 30 });
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragH || totalH <= 0) return;
+    const nextH = startH + (e.clientY - startY);
+    applyUiSidebarSize({ filesPct: (nextH / totalH) * 100 });
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragH) return;
+    dragH = false;
+    els.uiSidebarSplitH.classList.remove('dragging');
+    document.body.style.cursor = '';
+  });
+}
+
+const bindUiPaneToggle = (headerEl, paneEl) => {
+  headerEl?.addEventListener('click', (e) => {
+    if (e.target.closest('button, input, select, a')) return;
+    paneEl?.classList.toggle('is-collapsed');
+  });
+};
+bindUiPaneToggle(els.uiFilesHeader, els.uiFilesPane);
+bindUiPaneToggle(els.uiHierHeader, els.uiHierPane);
 
 // Arrow-key nudging for selected UI element
 window.addEventListener('keydown', (e) => {

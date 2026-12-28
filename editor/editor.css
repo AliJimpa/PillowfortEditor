@@ -949,26 +949,68 @@ button.toggle-on {
 }
 
 .ui-sidebar {
-  width: 232px;
+  width: var(--ui-sidebar-w, 232px);
+  min-width: 150px;
+  max-width: 520px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--u-bg-panel);
-  border-right: 1px solid var(--u-border-dark);
   min-height: 0;
+}
+
+.ui-sidebar-split-v {
+  width: 4px;
+  flex-shrink: 0;
+  background: var(--u-border-dark);
+  cursor: col-resize;
+  transition: background 0.1s;
+}
+.ui-sidebar-split-v:hover,
+.ui-sidebar-split-v.dragging {
+  background: var(--u-accent-bright);
+}
+
+.ui-sidebar-split-h {
+  height: 4px;
+  flex-shrink: 0;
+  background: var(--u-border-dark);
+  cursor: row-resize;
+  transition: background 0.1s;
+}
+.ui-sidebar-split-h:hover,
+.ui-sidebar-split-h.dragging {
+  background: var(--u-accent-bright);
 }
 
 .ui-sidebar-pane {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-height: 24px;
+  overflow: hidden;
 }
 .ui-files-pane {
-  flex: 0 0 30%;
-  border-bottom: 1px solid var(--u-border-dark);
+  flex: 0 0 var(--ui-files-pct, 30%);
 }
 .ui-hier-pane {
-  flex: 1;
+  flex: 1 1 auto;
+}
+.ui-sec-toggle {
+  cursor: pointer;
+  user-select: none;
+}
+.ui-sec-toggle:hover {
+  background: #4b4b4b;
+}
+.ui-sidebar-pane.is-collapsed {
+  flex: 0 0 auto !important;
+  min-height: 0;
+}
+.ui-sidebar-pane.is-collapsed > :not(.hierarchy-header) {
+  display: none !important;
+}
+.ui-sidebar-pane.is-collapsed .u-collapse-arrow {
+  transform: rotate(-90deg);
 }
 
 .ui-hier-filter {
@@ -1216,6 +1258,47 @@ button.toggle-on {
 .hier-item.active .ui-tag-snippet,
 .hier-item.active .ui-tag-nonvisual {
   color: rgba(255, 255, 255, 0.9);
+}
+
+.ui-eye-btn {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  margin-left: 3px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--u-text-dim);
+  opacity: 0.55;
+  cursor: pointer;
+}
+.hier-item:hover .ui-eye-btn,
+.ui-eye-btn.is-hidden,
+.ui-eye-btn.is-ghost {
+  opacity: 1;
+}
+.ui-eye-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.ui-eye-btn.is-hidden {
+  color: #f08a8a;
+}
+.ui-eye-btn.is-ghost {
+  color: #6ee0d6;
+}
+.hier-item.layer-hidden {
+  opacity: 0.42;
+}
+.hier-item.layer-hidden .ui-hier-label-text {
+  text-decoration: line-through;
+}
+.hier-item.layer-ghost {
+  opacity: 0.65;
 }
 
 .ui-cmd-textarea {

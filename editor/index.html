@@ -60,7 +60,7 @@
             <span class="tab-dirty" id="code-dirty-dot" style="display:none;">●</span>
           </button>
           <button class="panel-tab" data-view="refs" type="button">References</button>
-          <button class="panel-tab active" data-view="scene" type="button">Scene</button>
+          <button class="panel-tab active" data-view="scene" type="button">3D</button>
           <button class="panel-tab" data-view="ui" type="button">UI</button>
           <button class="panel-tab" data-view="game" type="button">Game</button>
         </div>
@@ -209,6 +209,9 @@
               <select id="ui-file-select" title="Select HTML or CSS file" style="max-width:190px; height:20px;">
                 <option value="">— No UI files —</option>
               </select>
+              <select id="ui-overlay-select" title="Switch preview overlay or screen (preview only — never modifies saved HTML)" style="max-width:185px; height:20px;">
+                <option value="">Overlay: Default</option>
+              </select>
               <div class="tb-divider" style="height:14px;"></div>
               <button class="btn-flat ui-mode-btn" data-ui-mode="design" type="button" title="Visual preview only">Design</button>
               <button class="btn-flat active ui-mode-btn" data-ui-mode="split" type="button" title="Side-by-side visual preview and full HTML editor">Split</button>
@@ -227,6 +230,7 @@
               </label>
               <div class="tb-divider" style="height:14px;"></div>
               <button class="btn-flat active" id="btn-ui-highlight" type="button" title="Toggle selection highlight in preview">Highlight</button>
+              <button class="btn-flat" id="btn-ui-show-hidden" type="button" title="Temporarily reveal elements with the HTML hidden attribute in preview only">Show Hidden</button>
               <button class="btn-flat" id="btn-ui-undo" type="button" disabled title="Undo UI edit (Ctrl+Z)">↶</button>
               <button class="btn-flat" id="btn-ui-redo" type="button" disabled title="Redo UI edit (Ctrl+Y)">↷</button>
               <button class="btn-flat" id="btn-ui-reload" type="button" title="Reload UI files from disk">↻</button>
@@ -235,20 +239,22 @@
           </div>
 
           <div class="ui-layout mode-split" id="ui-layout">
-            <aside class="ui-sidebar">
-              <div class="ui-sidebar-pane ui-files-pane">
-                <div class="hierarchy-header">
-                  <span>HTML / CSS Files</span>
+            <aside class="ui-sidebar" id="ui-sidebar">
+              <div class="ui-sidebar-pane ui-files-pane" id="ui-files-pane">
+                <div class="hierarchy-header ui-sec-toggle" id="ui-files-header" title="Click to collapse/expand HTML / CSS Files">
+                  <span><span class="u-collapse-arrow">▾</span>HTML / CSS Files</span>
                   <span id="ui-files-count" class="badge info">0</span>
                 </div>
                 <div class="hierarchy-list" id="ui-files-list">
                   <div class="fm-empty" style="padding:10px 8px; font-size:11px;">No HTML/CSS files found.</div>
                 </div>
               </div>
-              <div class="ui-sidebar-pane ui-hier-pane">
-                <div class="hierarchy-header">
-                  <span>UI Hierarchy</span>
+              <div class="ui-sidebar-split-h" id="ui-sidebar-split-h" title="Drag to resize Files &amp; Hierarchy (double-click to reset)"></div>
+              <div class="ui-sidebar-pane ui-hier-pane" id="ui-hier-pane">
+                <div class="hierarchy-header ui-sec-toggle" id="ui-hier-header" title="Click to collapse/expand UI Hierarchy">
+                  <span><span class="u-collapse-arrow">▾</span>UI Hierarchy</span>
                   <div style="display:flex; align-items:center; gap:4px;">
+                    <button class="btn-flat" id="btn-ui-show-all" type="button" style="display:none; height:16px; padding:0 4px; font-size:9.5px; color:#f0c265;" title="Restore all hidden / ghosted preview layers">Show All</button>
                     <button class="btn-flat active" id="btn-ui-show-head" type="button" style="height:16px; padding:0 4px; font-size:9.5px;" title="Show or hide <head> tags in hierarchy">&lt;head&gt;</button>
                     <span id="ui-hier-count" class="badge info">0</span>
                   </div>
@@ -293,6 +299,8 @@
                 </div>
               </div>
             </aside>
+
+            <div class="ui-sidebar-split-v" id="ui-sidebar-split-v" title="Drag to resize left UI dock (double-click to reset)"></div>
 
             <div class="stage-viewport ui-stage-viewport" id="ui-stage-viewport">
               <div class="frame-shell" id="ui-frame-shell">

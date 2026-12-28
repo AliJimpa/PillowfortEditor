@@ -19,7 +19,7 @@ You can build games directly with **Pillowfort**, export/download the project fi
    - *Want to create a new project from scratch?* Create a new empty folder, open it in the editor, and use **`+ File`** in the **Project** panel to add files (such as `index.html`, `style.css`, and your scripts).
 3. Open **Pillowfort Editor**.
 4. In the top toolbar, click **`Browse…`** (or paste the folder path into the path box) and click **`Load`**.
-5. Press **`▶ Play`** to run your game inside the editor, or switch between **Code**, **References**, **Scene**, **UI**, and **Game** tabs to start editing.
+5. Press **`▶ Play`** to run your game inside the editor, or switch between **Code**, **References**, **3D**, **UI**, and **Game** tabs to start editing.
 
 > Your original project files stay untouched during Android builds — all build files are isolated inside `.android-build/`.
 
@@ -92,7 +92,7 @@ node editor/server.mjs --lan
 - Switch between interactive **`Graph`** view (click to focus, double-click to open) and **`List`** view.
 - Filter by **`All`**, **`Missing`**, **`External`**, or **`Unused`**, and click **`↻ Scan`** to refresh.
 
-#### `Scene`
+#### `3D`
 - Offline WebGL 3D scene viewer supporting `.glb`, `.gltf`, and `.obj` models plus discovered `.json` scene data.
 - Select **`All 3D Models`**, an individual model, or a JSON scene file from the dropdown combobox.
 - Switch shading (**`Shaded`**, **`Wireframe`**, **`Shaded Wireframe`**), toggle **`Grid`** and **`Axes`**, **`Frame`** (`F`), **`Reset Cam`**, and use **`↶` / `↷`** Undo/Redo.
