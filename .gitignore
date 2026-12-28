@@ -12,3 +12,5 @@ package.json
 electron/icon.ico
 electron/icon.png
 electron/main.mjs
+
+/Projects
