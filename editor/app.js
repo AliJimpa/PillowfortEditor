@@ -174,6 +174,14 @@ const els = {
 
   inspectorContent: document.getElementById('inspector-content'),
 
+  storageCountBadge: document.getElementById('storage-count-badge'),
+  storageSearch: document.getElementById('storage-search'),
+  btnStorageReload: document.getElementById('btn-storage-reload'),
+  btnStorageAdd: document.getElementById('btn-storage-add'),
+  btnStorageClearAll: document.getElementById('btn-storage-clear-all'),
+  storageShowEditor: document.getElementById('storage-show-editor'),
+  storageList: document.getElementById('storage-list'),
+
   fmBreadcrumbs: document.getElementById('fm-breadcrumbs'),
   fmSearch: document.getElementById('fm-search'),
   fmShowHidden: document.getElementById('fm-show-hidden'),
@@ -553,6 +561,7 @@ els.sceneAssetSelect.addEventListener('change', async () => {
 function switchTab(name) {
   document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+  if (name === 'storage' && typeof renderStoragePanel === 'function') renderStoragePanel();
 }
 
 function switchBottom(name) {
@@ -5456,7 +5465,7 @@ async function loadProject(pathToLoad) {
     setUiDirty(false);
     resetUiHistory();
     await discoverSceneData();
-    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles(), loadUiFiles(), loadReferences(), loadTsRunFiles()]);
+    await Promise.all([checkToolchain(), refreshFileManager(), loadLogicCodeFiles(), loadUiFiles(), loadReferences(), loadTsRunFiles(), loadProjectStorage()]);
 
     // Always show 3D Scene View and populate the scene asset combobox
     const models = fmTreeData?.models || [];
@@ -5917,6 +5926,297 @@ evt.addEventListener('buildDone', async (e) => {
   }
 });
 
+// ============================================================
+// Storage Panel (LocalStorage / SessionStorage Save Data)
+// ============================================================
+let discoveredStorageKeys = []; // [{ key, source, refs: [{ file, line }] }]
+let storageSearchQuery = '';
+let storageShowEditorKeys = false;
+
+function getWebStorageObj(source) {
+  return source === 'sessionStorage' ? window.sessionStorage : window.localStorage;
+}
+
+function isEditorInternalKey(key) {
+  return /^pf_/i.test(key);
+}
+
+function isValidJsonString(str) {
+  if (typeof str !== 'string') return false;
+  const t = str.trim();
+  if (!t || (!t.startsWith('{') && !t.startsWith('[') && t !== 'true' && t !== 'false' && t !== 'null')) return false;
+  try {
+    JSON.parse(t);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function collectCombinedStorageEntries() {
+  const map = new Map();
+
+  // Only show keys discovered in TypeScript files (plus any live value currently stored for them)
+  for (const d of discoveredStorageKeys) {
+    if (!storageShowEditorKeys && isEditorInternalKey(d.key)) continue;
+    const store = getWebStorageObj(d.source);
+    let val = null;
+    try { val = store.getItem(d.key); } catch {}
+    map.set(`${d.source}:${d.key}`, {
+      key: d.key,
+      source: d.source === 'sessionStorage' ? 'sessionStorage' : 'localStorage',
+      value: val,
+      exists: val !== null,
+      fromCode: true,
+      refs: d.refs || [],
+    });
+  }
+
+  // Only include extra live localStorage/sessionStorage keys when "Show editor keys" is enabled
+  if (storageShowEditorKeys) {
+    try {
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (!k) continue;
+        const id = `localStorage:${k}`;
+        if (!map.has(id)) {
+          map.set(id, {
+            key: k,
+            source: 'localStorage',
+            value: window.localStorage.getItem(k),
+            exists: true,
+            fromCode: false,
+            refs: [],
+          });
+        }
+      }
+    } catch {}
+  }
+
+  const list = Array.from(map.values());
+  list.sort((a, b) => {
+    if (a.fromCode !== b.fromCode) return a.fromCode ? -1 : 1;
+    if (a.exists !== b.exists) return a.exists ? -1 : 1;
+    return a.key.localeCompare(b.key);
+  });
+  return list;
+}
+
+function renderStoragePanel() {
+  if (!els.storageList || !els.storageCountBadge) return;
+  const all = collectCombinedStorageEntries();
+  const q = storageSearchQuery.trim().toLowerCase();
+  const filtered = all.filter((e) => {
+    if (!q) return true;
+    return e.key.toLowerCase().includes(q) || String(e.value ?? '').toLowerCase().includes(q);
+  });
+
+  els.storageCountBadge.textContent = q ? `${filtered.length}/${all.length}` : String(all.length);
+  els.storageList.innerHTML = '';
+
+  if (filtered.length === 0) {
+    els.storageList.innerHTML = `<div class="fm-empty" style="padding:14px 8px; font-size:11px;">${q ? 'No matching storage keys.' : 'No save-data keys found yet. Click <strong>+ Add Key</strong> or play the game to populate <code>localStorage</code>.'}</div>`;
+    return;
+  }
+
+  for (const entry of filtered) {
+    const card = document.createElement('div');
+    card.className = 'storage-card';
+
+    const head = document.createElement('div');
+    head.className = 'storage-card-head';
+
+    const titleLbl = document.createElement('span');
+    titleLbl.className = 'storage-key-name';
+    titleLbl.textContent = 'Save Field';
+
+    const badges = document.createElement('div');
+    badges.className = 'storage-badges';
+    if (entry.source === 'sessionStorage') {
+      badges.innerHTML += '<span class="badge warn" style="font-size:9px;">SES</span>';
+    }
+    if (entry.exists && isValidJsonString(entry.value)) {
+      badges.innerHTML += '<span class="badge info" style="font-size:9px;">JSON</span>';
+    }
+    badges.innerHTML += entry.exists
+      ? '<span class="badge ok" style="font-size:9px;">SAVED</span>'
+      : '<span class="badge info" style="font-size:9px; opacity:0.65;">EMPTY</span>';
+
+    head.append(titleLbl, badges);
+    card.appendChild(head);
+
+    if (entry.refs.length > 0) {
+      const refEl = document.createElement('div');
+      refEl.className = 'storage-ref-line';
+      const first = entry.refs[0];
+      refEl.textContent = `TS: ${first.file}:${first.line}${entry.refs.length > 1 ? ` (+${entry.refs.length - 1})` : ''}`;
+      refEl.title = entry.refs.map((r) => `${r.file}:${r.line}`).join('\n');
+      refEl.addEventListener('click', () => openCodeFile(first.file, first.line));
+      card.appendChild(refEl);
+    }
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'u-prop-row';
+    const nameLbl = document.createElement('span');
+    nameLbl.className = 'u-prop-key';
+    nameLbl.textContent = 'Name';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.style.fontFamily = 'var(--font-mono)';
+    nameInput.style.fontSize = '10.5px';
+    nameInput.value = entry.key;
+    nameRow.append(nameLbl, nameInput);
+    card.appendChild(nameRow);
+
+    const valRow = document.createElement('div');
+    valRow.className = 'u-prop-row';
+    valRow.style.alignItems = 'start';
+    const valLbl = document.createElement('span');
+    valLbl.className = 'u-prop-key';
+    valLbl.style.paddingTop = '4px';
+    valLbl.textContent = 'Value';
+    const valInput = document.createElement('textarea');
+    valInput.className = 'storage-val-input';
+    valInput.rows = entry.value && entry.value.length > 48 ? 3 : 1;
+    valInput.placeholder = '(not set)';
+    valInput.value = entry.value ?? '';
+    valRow.append(valLbl, valInput);
+    card.appendChild(valRow);
+
+    const actions = document.createElement('div');
+    actions.className = 'storage-card-actions';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'primary';
+    saveBtn.textContent = 'Save';
+    saveBtn.addEventListener('click', () => {
+      const nextKey = nameInput.value.trim();
+      if (!nextKey) {
+        addLog('editor', 'warn', 'Storage key Name cannot be empty.');
+        return;
+      }
+      try {
+        const store = getWebStorageObj(entry.source);
+        if (nextKey !== entry.key && store.getItem(entry.key) !== null) {
+          store.removeItem(entry.key);
+        }
+        store.setItem(nextKey, valInput.value);
+        // Keep renamed key visible in the list
+        if (nextKey !== entry.key) {
+          const disc = discoveredStorageKeys.find((d) => d.key === entry.key && d.source === entry.source);
+          if (disc) disc.key = nextKey;
+          else discoveredStorageKeys.push({ key: nextKey, source: entry.source, refs: entry.refs || [] });
+        }
+        addLog('editor', 'success', `Saved ${entry.source}["${nextKey}"] = ${valInput.value.slice(0, 80)}`);
+        renderStoragePanel();
+      } catch (err) {
+        addLog('editor', 'error', `Storage save failed: ${err.message}`);
+      }
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'danger';
+    clearBtn.textContent = 'Clear';
+    clearBtn.disabled = !entry.exists;
+    clearBtn.addEventListener('click', () => {
+      try {
+        getWebStorageObj(entry.source).removeItem(entry.key);
+        addLog('editor', 'warn', `Cleared ${entry.source}["${entry.key}"]`);
+        renderStoragePanel();
+      } catch (err) {
+        addLog('editor', 'error', `Storage clear failed: ${err.message}`);
+      }
+    });
+
+    actions.append(saveBtn, clearBtn);
+    card.appendChild(actions);
+    els.storageList.appendChild(card);
+  }
+}
+
+async function loadProjectStorage() {
+  if (!currentProject) {
+    discoveredStorageKeys = [];
+    renderStoragePanel();
+    return;
+  }
+  try {
+    const res = await fetch('/api/storage/discover');
+    if (res.ok) {
+      const data = await res.json();
+      discoveredStorageKeys = data.keys || [];
+      addLog('editor', 'info', `Storage scan complete: ${discoveredStorageKeys.length} key(s) found in code.`);
+    }
+  } catch (err) {
+    addLog('editor', 'warn', `Storage scan failed: ${err.message}`);
+  }
+  renderStoragePanel();
+}
+
+els.storageSearch?.addEventListener('input', () => {
+  storageSearchQuery = els.storageSearch.value;
+  renderStoragePanel();
+});
+els.storageShowEditor?.addEventListener('change', () => {
+  storageShowEditorKeys = Boolean(els.storageShowEditor.checked);
+  renderStoragePanel();
+});
+els.btnStorageReload?.addEventListener('click', async () => {
+  await loadProjectStorage();
+  addLog('editor', 'info', 'Reloaded project storage keys and live values.');
+});
+els.btnStorageAdd?.addEventListener('click', async () => {
+  const ok = await showModal({
+    title: 'Add LocalStorage Key',
+    bodyHtml: `
+      <div class="field">
+        <label for="modal-st-key">Key name</label>
+        <input type="text" id="modal-st-key" placeholder="e.g. my_game_best_score" />
+      </div>
+      <div class="field">
+        <label for="modal-st-val">Value</label>
+        <textarea id="modal-st-val" rows="3" placeholder="e.g. 100 or {&quot;level&quot;:2}"></textarea>
+      </div>`,
+    okText: 'Save Key',
+    focusSelector: '#modal-st-key',
+  });
+  if (!ok) return;
+  const k = (els.modalBody.querySelector('#modal-st-key')?.value || '').trim();
+  const v = els.modalBody.querySelector('#modal-st-val')?.value ?? '';
+  if (!k) return;
+  try {
+    window.localStorage.setItem(k, v);
+    if (!discoveredStorageKeys.some((d) => d.key === k && d.source === 'localStorage')) {
+      discoveredStorageKeys.push({ key: k, source: 'localStorage', refs: [] });
+    }
+    addLog('editor', 'success', `Added localStorage["${k}"]`);
+    renderStoragePanel();
+  } catch (err) {
+    addLog('editor', 'error', `Could not add key: ${err.message}`);
+  }
+});
+els.btnStorageClearAll?.addEventListener('click', async () => {
+  const entries = collectCombinedStorageEntries().filter((e) => e.exists);
+  if (entries.length === 0) {
+    addLog('editor', 'info', 'No saved storage values to clear.');
+    return;
+  }
+  const ok = await showModal({
+    title: 'Clear All Save Data',
+    bodyHtml: `<div class="mono-small">Remove <strong>${entries.length}</strong> saved key(s) from storage?${storageShowEditorKeys ? '' : '<br/>(Editor preferences <code>pf_*</code> will be kept.)'}</div>`,
+    okText: 'Clear All',
+    danger: true,
+  });
+  if (!ok) return;
+  for (const e of entries) {
+    try { getWebStorageObj(e.source).removeItem(e.key); } catch {}
+  }
+  addLog('editor', 'warn', `Cleared ${entries.length} storage key(s).`);
+  renderStoragePanel();
+});
+
 // Boot
 (async function init() {
   // Make all sections in Inspector, Logic, Android, and Info panels collapsible (Unity-style foldouts, persisted)
@@ -5964,7 +6264,7 @@ evt.addEventListener('buildDone', async (e) => {
     }
   } catch {}
 
-  ['tab-inspector', 'tab-logic', 'tab-android', 'tab-project'].forEach((id) => {
+  ['tab-inspector', 'tab-logic', 'tab-storage', 'tab-android', 'tab-project'].forEach((id) => {
     const pane = document.getElementById(id);
     if (!pane) return;
     decorateCollapsibleSections(pane);

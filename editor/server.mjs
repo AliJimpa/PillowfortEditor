@@ -3030,6 +3030,110 @@ function buildReferenceGraph() {
   return { nodes, edges, stats };
 }
 
+const STORAGE_SCAN_EXTS = new Set(['.ts', '.tsx', '.mts']);
+
+function discoverProjectStorageKeys() {
+  if (!activeProjectPath) return { keys: [] };
+  const root = path.resolve(activeProjectPath);
+  const found = new Map(); // key -> { key, source, refs: [] }
+  let scannedFiles = 0;
+
+  const addKey = (key, source, relPath, line) => {
+    const clean = String(key || '').trim();
+    if (!clean || clean.length > 160) return;
+    if (/^(https?:|\/|\.\.?\/)/i.test(clean)) return;
+    let entry = found.get(clean);
+    if (!entry) {
+      entry = { key: clean, source, refs: [] };
+      found.set(clean, entry);
+    } else if (entry.source === 'const' && source !== 'const') {
+      entry.source = source;
+    }
+    if (entry.refs.length < 6 && !entry.refs.some((r) => r.file === relPath && r.line === line)) {
+      entry.refs.push({ file: relPath, line });
+    }
+  };
+
+  function walk(dir, depth) {
+    if (depth > 8 || scannedFiles > 2500) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (scannedFiles > 2500) return;
+      if (shouldSkipBrowserEntry(ent.name, false)) continue;
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(abs, depth + 1);
+      } else if (ent.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!STORAGE_SCAN_EXTS.has(ext)) continue;
+        // Skip huge generated/minified bundles except keep normal code files
+        let st;
+        try {
+          st = fs.statSync(abs);
+          if (st.size > 1024 * 1024) continue;
+        } catch {
+          continue;
+        }
+        scannedFiles++;
+        let src;
+        try {
+          src = fs.readFileSync(abs, 'utf8');
+        } catch {
+          continue;
+        }
+        const rel = toPosix(path.relative(root, abs));
+        const lineOf = (offset) => src.slice(0, offset).split('\n').length;
+
+        // Pass 1: collect string constants in this file so identifier lookups resolve cleanly
+        const constMap = new Map();
+        const constRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*(['"`])([^'"`\\]{1,120})\2/g;
+        let m;
+        while ((m = constRe.exec(src)) !== null) {
+          const [, name, , val] = m;
+          constMap.set(name, val);
+          if (/(?:STORAGE|SAVE_KEY|CACHE_KEY|PREF_KEY|_STORAGE_KEY)/i.test(name)) {
+            addKey(val, 'localStorage', rel, lineOf(m.index));
+          }
+        }
+
+        // Pass 2: localStorage / sessionStorage direct calls
+        const webStorageRe = /\b(localStorage|sessionStorage)\s*\.\s*(?:getItem|setItem|removeItem)\s*\(\s*(?:(['"`])([^'"`\\]{1,160})\2|([A-Za-z_$][\w$]*))/g;
+        while ((m = webStorageRe.exec(src)) !== null) {
+          const source = m[1];
+          const lit = m[3];
+          const ident = m[4];
+          if (lit) addKey(lit, source, rel, lineOf(m.index));
+          else if (ident && constMap.has(ident)) addKey(constMap.get(ident), source, rel, lineOf(m.index));
+        }
+
+        // Pass 3: Pillowfort platform helpers loadState / saveState / clearState / deleteState
+        const pfRe = /\b(?:loadState|saveState|clearState|deleteState|readStorage|writeStorage)\s*\(\s*(?:(['"`])([^'"`\\]{1,160})\1|([A-Za-z_$][\w$]*))/g;
+        while ((m = pfRe.exec(src)) !== null) {
+          const lit = m[2];
+          const ident = m[3];
+          if (lit) addKey(lit, 'localStorage', rel, lineOf(m.index));
+          else if (ident && constMap.has(ident)) addKey(constMap.get(ident), 'localStorage', rel, lineOf(m.index));
+        }
+
+        // Pass 4: config properties like muteStorageKey: 'my_game_muted'
+        const propRe = /\b(?:[A-Za-z]*[Ss]torageKey|[A-Za-z]*[Ss]aveKey|persistKey|stateKey)\s*:\s*(['"`])([^'"`\\]{1,160})\1/g;
+        while ((m = propRe.exec(src)) !== null) {
+          addKey(m[2], 'localStorage', rel, lineOf(m.index));
+        }
+      }
+    }
+  }
+
+  walk(root, 0);
+  const keys = Array.from(found.values()).sort((a, b) => a.key.localeCompare(b.key));
+  return { keys };
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
@@ -3084,6 +3188,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/references') {
       sendJson(res, 200, buildReferenceGraph());
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/storage/discover') {
+      sendJson(res, 200, discoverProjectStorageKeys());
       return;
     }
 

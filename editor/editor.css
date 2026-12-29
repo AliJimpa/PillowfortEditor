@@ -2438,6 +2438,88 @@ button.toggle-on {
   flex-shrink: 0;
 }
 
+/* ---- STORAGE / SAVE DATA INSPECTOR ---- */
+.storage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.storage-card {
+  background: var(--u-bg-panel-alt);
+  border: 1px solid var(--u-border-dark);
+  border-radius: 2px;
+  padding: 6px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.storage-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+.storage-key-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--u-text-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  user-select: text;
+}
+.storage-badges {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.storage-ref-line {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--u-text-dim);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.storage-ref-line:hover {
+  color: var(--u-accent-text);
+  text-decoration: underline;
+}
+.storage-val-input {
+  width: 100%;
+  min-height: 26px;
+  max-height: 150px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 4px 5px;
+  background: #1d1d1d;
+  color: #e2e2e2;
+  border: 1px solid var(--u-border-dark);
+  border-radius: 2px;
+  box-sizing: border-box;
+}
+.storage-card-actions {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+}
+.storage-card-actions button {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+.storage-card .u-prop-row {
+  grid-template-columns: 44px 1fr;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

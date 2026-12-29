@@ -478,6 +478,7 @@
         <div class="panel-tabs-left">
           <button class="panel-tab active" data-tab="inspector" type="button">Inspector</button>
           <button class="panel-tab" data-tab="logic" type="button">Logic</button>
+          <button class="panel-tab" data-tab="storage" type="button">Storage</button>
           <button class="panel-tab" data-tab="android" type="button">Android</button>
           <button class="panel-tab" data-tab="project" type="button">Info</button>
         </div>
@@ -559,6 +560,34 @@
             </div>
             <div class="mono-small" id="eval-output">Output will appear here.</div>
           </div>
+        </div>
+      </div>
+
+      <!-- TAB: STORAGE (LOCAL / SESSION SAVE DATA) -->
+      <div class="tab-pane" id="tab-storage">
+        <div class="u-section">
+          <div class="u-section-head">
+            <span>Save Data (LocalStorage)</span>
+            <span class="badge info" id="storage-count-badge">0</span>
+          </div>
+          <div class="u-section-body">
+            <div class="row">
+              <input type="search" id="storage-search" placeholder="Filter keys or values…" />
+              <button class="btn-flat" id="btn-storage-reload" type="button" title="Rescan project code and reload live storage values">↻ Reload</button>
+            </div>
+            <div class="btn-grid">
+              <button id="btn-storage-add" type="button">+ Add Key</button>
+              <button id="btn-storage-clear-all" class="danger" type="button">Clear All</button>
+            </div>
+            <label class="checkbox-row" title="Show internal editor preference keys (pf_*)">
+              <input type="checkbox" id="storage-show-editor" />
+              <span>Show editor keys (<code>pf_*</code>)</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="storage-list" class="storage-list">
+          <div class="fm-empty" style="padding:14px 8px; font-size:11px;">Load a project to scan its save-data keys and inspect live values.</div>
         </div>
       </div>
 
