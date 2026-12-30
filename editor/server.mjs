@@ -641,6 +641,9 @@ function inspectProject(projectPath) {
     lastArtifactPath = artifacts[0].path;
   }
 
+  const appIconAbs = findProjectAppIcon(resolved);
+  const appIcon = appIconAbs ? toPosix(path.relative(resolved, appIconAbs)) : null;
+
   const defaultAppId = `com.local.${safeSlug(title || folderName)}`;
 
   return {
@@ -654,6 +657,7 @@ function inspectProject(projectPath) {
     hasDist: isDir(path.join(resolved, 'dist')),
     hasSrc: isDir(path.join(resolved, 'src')),
     hasAssets: isDir(path.join(resolved, 'assets')),
+    appIcon,
     hasCapacitorConfig:
       fileExists(path.join(resolved, 'capacitor.config.json')) ||
       fileExists(path.join(resolved, 'capacitor.config.ts')) ||
@@ -2164,6 +2168,210 @@ function buildChildEnv({ javaHome = null, androidSdk = null } = {}) {
   return env;
 }
 
+const APP_ICON_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
+const ANDROID_ICON_DENSITIES = [
+  { dir: 'mipmap-mdpi', size: 48 },
+  { dir: 'mipmap-hdpi', size: 72 },
+  { dir: 'mipmap-xhdpi', size: 96 },
+  { dir: 'mipmap-xxhdpi', size: 144 },
+  { dir: 'mipmap-xxxhdpi', size: 192 },
+];
+
+function findDirEntryIgnoreCase(parentDir, targetName) {
+  let entries;
+  try {
+    entries = fs.readdirSync(parentDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const lower = targetName.toLowerCase();
+  const match = entries.find((e) => e.name.toLowerCase() === lower);
+  return match ? { path: path.join(parentDir, match.name), isDir: match.isDirectory() } : null;
+}
+
+function findIconInDir(dirPath) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const ext of APP_ICON_EXTS) {
+    const match = entries.find(
+      (e) => e.isFile() && e.name.toLowerCase() === `icon${ext}`,
+    );
+    if (match) return path.join(dirPath, match.name);
+  }
+  return null;
+}
+
+function findProjectAppIcon(projectPath) {
+  if (!projectPath || !isDir(projectPath)) return null;
+  const assetsEntry = findDirEntryIgnoreCase(projectPath, 'assets');
+  if (!assetsEntry || !assetsEntry.isDir) return null;
+  const assetsDir = assetsEntry.path;
+
+  // 1) Preferred direct locations inside assets/
+  const direct = findIconInDir(assetsDir);
+  if (direct) return direct;
+
+  for (const subName of ['icons', 'icon']) {
+    const subEntry = findDirEntryIgnoreCase(assetsDir, subName);
+    if (subEntry && subEntry.isDir) {
+      const subHit = findIconInDir(subEntry.path);
+      if (subHit) return subHit;
+    }
+  }
+
+  // 2) Recursive scan inside assets/ for any image named icon.{png,jpg,jpeg,webp}
+  const candidates = [];
+  function walk(dir, depth) {
+    if (depth > 5) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        const parsed = path.parse(ent.name);
+        const ext = parsed.ext.toLowerCase();
+        const extIdx = APP_ICON_EXTS.indexOf(ext);
+        if (parsed.name.toLowerCase() === 'icon' && extIdx !== -1) {
+          candidates.push({ path: full, depth, extIdx });
+        }
+      }
+    }
+  }
+  walk(assetsDir, 0);
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.depth - b.depth || a.extIdx - b.extIdx || a.path.localeCompare(b.path));
+  return candidates[0].path;
+}
+
+function removeAdaptiveIconXmls(resDir) {
+  const anyDpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  for (const xmlName of ['ic_launcher.xml', 'ic_launcher_round.xml']) {
+    const xmlPath = path.join(anyDpiDir, xmlName);
+    if (fileExists(xmlPath)) {
+      try {
+        fs.unlinkSync(xmlPath);
+      } catch {
+        // ignore if locked/missing
+      }
+    }
+  }
+}
+
+function resizeAndroidIconsWindows(srcPath, resDir) {
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.Drawing',
+    '$src = $env:PF_ICON_SRC',
+    '$resDir = $env:PF_RES_DIR',
+    '$densities = @(',
+    "  @{ dir = 'mipmap-mdpi'; size = 48 },",
+    "  @{ dir = 'mipmap-hdpi'; size = 72 },",
+    "  @{ dir = 'mipmap-xhdpi'; size = 96 },",
+    "  @{ dir = 'mipmap-xxhdpi'; size = 144 },",
+    "  @{ dir = 'mipmap-xxxhdpi'; size = 192 }",
+    ')',
+    '$img = [System.Drawing.Image]::FromFile($src)',
+    'try {',
+    '  foreach ($d in $densities) {',
+    '    $outDir = Join-Path $resDir $d.dir',
+    '    New-Item -ItemType Directory -Force -Path $outDir | Out-Null',
+    '    $sz = [int]$d.size',
+    '    $bmp = New-Object System.Drawing.Bitmap($sz, $sz, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)',
+    '    try {',
+    '      $g = [System.Drawing.Graphics]::FromImage($bmp)',
+    '      try {',
+    '        $g.Clear([System.Drawing.Color]::Transparent)',
+    '        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
+    '        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality',
+    '        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality',
+    '        $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality',
+    '        $ratio = [Math]::Min($sz / [double]$img.Width, $sz / [double]$img.Height)',
+    '        $drawW = [Math]::Max(1, [int][Math]::Round($img.Width * $ratio))',
+    '        $drawH = [Math]::Max(1, [int][Math]::Round($img.Height * $ratio))',
+    '        $drawX = [int][Math]::Floor(($sz - $drawW) / 2.0)',
+    '        $drawY = [int][Math]::Floor(($sz - $drawH) / 2.0)',
+    '        $g.DrawImage($img, $drawX, $drawY, $drawW, $drawH)',
+    '      } finally {',
+    '        $g.Dispose()',
+    '      }',
+    "      $bmp.Save((Join-Path $outDir 'ic_launcher.png'), [System.Drawing.Imaging.ImageFormat]::Png)",
+    "      $bmp.Save((Join-Path $outDir 'ic_launcher_round.png'), [System.Drawing.Imaging.ImageFormat]::Png)",
+    '    } finally {',
+    '      $bmp.Dispose()',
+    '    }',
+    '  }',
+    '} finally {',
+    '  $img.Dispose()',
+    '}',
+  ].join('\n');
+
+  return new Promise((resolve, reject) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      {
+        windowsHide: true,
+        env: { ...process.env, PF_ICON_SRC: srcPath, PF_RES_DIR: resDir },
+      },
+      (err, _stdout, stderr) => {
+        if (err) {
+          reject(new Error((stderr || err.message || 'PowerShell resize failed').trim()));
+        } else {
+          resolve();
+        }
+      },
+    );
+  });
+}
+
+async function applyAndroidAppIcon(androidDir, iconPath) {
+  const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+  if (!isDir(resDir)) {
+    emitLog('warn', `Android res directory not found at ${resDir}; skipping custom app icon.`);
+    return false;
+  }
+
+  const ext = path.extname(iconPath).toLowerCase();
+
+  if (IS_WIN) {
+    try {
+      await resizeAndroidIconsWindows(iconPath, resDir);
+      removeAdaptiveIconXmls(resDir);
+      return true;
+    } catch (err) {
+      emitLog('warn', `Could not resize icon (${path.basename(iconPath)}): ${err.message}`);
+    }
+  }
+
+  // Fallback: direct copy for PNG images when resizing is unavailable
+  if (ext === '.png') {
+    for (const d of ANDROID_ICON_DENSITIES) {
+      const outDir = path.join(resDir, d.dir);
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.copyFileSync(iconPath, path.join(outDir, 'ic_launcher.png'));
+      fs.copyFileSync(iconPath, path.join(outDir, 'ic_launcher_round.png'));
+    }
+    removeAdaptiveIconXmls(resDir);
+    emitLog('warn', 'Applied PNG app icon without resizing (consider using a square PNG).');
+    return true;
+  }
+
+  emitLog('warn', `Cannot apply ${ext} icon without image conversion — using default Android icon. Use icon.png for best compatibility.`);
+  return false;
+}
+
 async function runAndroidBuild(options) {
   if (isBuilding) {
     throw new Error('A build is already running');
@@ -2288,6 +2496,22 @@ async function runAndroidBuild(options) {
     // Ensure local.properties points to the detected SDK
     if (androidSdk) {
       writeLocalProperties(androidDir, androidSdk);
+    }
+
+    // Apply custom app icon from assets/ (icon.png / icon.jpg / icon.jpeg / icon.webp) if present
+    const customIcon = findProjectAppIcon(projectPath);
+    if (customIcon) {
+      const relIcon = toPosix(path.relative(projectPath, customIcon));
+      broadcastEvent('buildStatus', { running: true, phase: 'applying app icon' });
+      emitLog('info', `Applying custom app icon: ${relIcon}`);
+      const applied = await applyAndroidAppIcon(androidDir, customIcon);
+      if (applied) {
+        emitLog('success', `Custom app icon applied from ${relIcon}`);
+      } else {
+        emitLog('info', 'Continuing build with default Android icon.');
+      }
+    } else {
+      emitLog('info', 'No custom icon found in assets/ (icon.png/jpg/webp) — building with default icon.');
     }
 
     if (mode === 'sync') {

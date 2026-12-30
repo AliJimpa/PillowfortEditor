@@ -194,6 +194,7 @@ const els = {
 
   appName: document.getElementById('app-name'),
   appId: document.getElementById('app-id'),
+  appIconStatus: document.getElementById('app-icon-status'),
   buildMode: document.getElementById('build-mode'),
   optNpmBuild: document.getElementById('opt-npm-build'),
   sdkOverride: document.getElementById('sdk-override'),
@@ -5387,6 +5388,17 @@ async function loadProject(pathToLoad) {
     els.appName.value = data.name;
     els.appId.value = data.defaultAppId;
     els.optNpmBuild.checked = Boolean(data.hasBuildScript);
+    if (els.appIconStatus) {
+      if (data.appIcon) {
+        els.appIconStatus.className = 'badge ok';
+        els.appIconStatus.textContent = data.appIcon;
+        els.appIconStatus.title = `Custom icon will be used: ${data.appIcon}`;
+      } else {
+        els.appIconStatus.className = 'badge info';
+        els.appIconStatus.textContent = 'Default icon';
+        els.appIconStatus.title = 'Add assets/icon.png (or .jpg/.webp) to use a custom APK icon';
+      }
+    }
 
     document.getElementById('pj-files').textContent = data.stats.files;
     document.getElementById('pj-size').textContent = formatBytes(data.stats.totalBytes);
