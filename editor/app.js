@@ -205,6 +205,37 @@ const els = {
   consoleBody: document.getElementById('console-body'),
   consoleCountAll: document.getElementById('console-count-all'),
   consoleCountErr: document.getElementById('console-count-err'),
+  profilerFpsBadge: document.getElementById('profiler-fps-badge'),
+  btnProfRecord: document.getElementById('btn-prof-record'),
+  btnProfReset: document.getElementById('btn-prof-reset'),
+  btnProfSnapshot: document.getElementById('btn-prof-snapshot'),
+  profShowFrame: document.getElementById('prof-show-frame'),
+  profShowScript: document.getElementById('prof-show-script'),
+  profShowDraws: document.getElementById('prof-show-draws'),
+  profShowHeap: document.getElementById('prof-show-heap'),
+  profBackendBadge: document.getElementById('prof-backend-badge'),
+  profStatusText: document.getElementById('prof-status-text'),
+  profChartWrap: document.getElementById('profiler-chart-wrap'),
+  profCanvas: document.getElementById('profiler-canvas'),
+  profEmpty: document.getElementById('profiler-empty'),
+  profTooltip: document.getElementById('profiler-tooltip'),
+  profFps: document.getElementById('prof-fps'),
+  profFpsSub: document.getElementById('prof-fps-sub'),
+  profFrameMs: document.getElementById('prof-frame-ms'),
+  profFrameSub: document.getElementById('prof-frame-sub'),
+  profScriptMs: document.getElementById('prof-script-ms'),
+  profScriptSub: document.getElementById('prof-script-sub'),
+  profHeap: document.getElementById('prof-heap'),
+  profHeapSub: document.getElementById('prof-heap-sub'),
+  profDraws: document.getElementById('prof-draws'),
+  profDrawsSub: document.getElementById('prof-draws-sub'),
+  profTris: document.getElementById('prof-tris'),
+  prof2dSub: document.getElementById('prof-2d-sub'),
+  profDrops: document.getElementById('prof-drops'),
+  profLongSub: document.getElementById('prof-long-sub'),
+  profDom: document.getElementById('prof-dom'),
+  profResSub: document.getElementById('prof-res-sub'),
+  profHint: document.getElementById('prof-hint'),
   buildSpinner: document.getElementById('build-spinner'),
   buildPhase: document.getElementById('build-phase'),
   handleBadge: document.getElementById('handle-badge'),
@@ -568,6 +599,9 @@ function switchTab(name) {
 function switchBottom(name) {
   document.querySelectorAll('[data-bottom]').forEach((b) => b.classList.toggle('active', b.dataset.bottom === name));
   document.querySelectorAll('.bottom-pane').forEach((p) => p.classList.toggle('active', p.id === `bottom-${name}`));
+  if (name === 'profiler' && typeof drawProfilerChart === 'function') {
+    requestAnimationFrame(() => drawProfilerChart());
+  }
 }
 
 document.querySelectorAll('[data-view]').forEach((btn) => {
@@ -5543,6 +5577,8 @@ function startPreview() {
   els.btnStop.disabled = false;
   els.handleBadge.className = 'badge info';
   els.handleBadge.textContent = 'Running';
+  if (typeof resetProfilerData === 'function') resetProfilerData({ tellFrame: false });
+  if (typeof updateProfilerRecordingUi === 'function') updateProfilerRecordingUi();
   addLog('editor', 'info', `Playing /preview/${entry}`);
 }
 
@@ -5556,6 +5592,9 @@ function stopPreview() {
   els.btnStop.disabled = true;
   els.handleBadge.className = 'badge warn';
   els.handleBadge.textContent = 'Stopped';
+  if (els.profilerFpsBadge) els.profilerFpsBadge.textContent = '—';
+  if (els.profBackendBadge) { els.profBackendBadge.className = 'badge info'; els.profBackendBadge.textContent = 'Idle'; }
+  if (els.profStatusText) els.profStatusText.textContent = 'Press Play to profile';
   addLog('editor', 'info', 'Preview stopped.');
 }
 
@@ -5873,8 +5912,13 @@ window.addEventListener('message', (e) => {
   if (!d || typeof d !== 'object') return;
   if (d.type === 'editor:bridgeReady') {
     addLog('editor', 'success', `Preview bridge connected: ${d.url || ''}`);
-  } else if (d.type === 'editor:console') {
+    if (typeof profRecording === 'boolean') {
+      e.source?.postMessage?.({ type: 'editor:profilerConfig', enabled: profRecording }, '*');
+    }
+  } else if (d.type === 'editor:console' || d.type === 'editor:log') {
     addLog('game', d.level || 'log', d.message);
+  } else if (d.type === 'editor:profiler') {
+    if (typeof handleProfilerMessage === 'function') handleProfilerMessage(d);
   } else if (d.type === 'editor:sceneData') {
     sceneLiveObjects = Array.isArray(d.objects) ? d.objects : [];
     renderHierarchy(fmTreeData?.models || []);
@@ -5937,6 +5981,481 @@ evt.addEventListener('buildDone', async (e) => {
     if (currentProject) await loadProject(currentProject.path);
   }
 });
+
+// ============================================================
+// Runtime Profiler Panel (Bottom Dock, next to Console)
+// ============================================================
+const PROF_MAX_SAMPLES = 240;
+let profRecording = true;
+let profSamples = []; // [{ i, dt, scriptMs, rafCalls, drawCalls, tris, progSw, texBinds, c2dOps, heapMB }]
+let profLastMeta = null;
+let profHoverIdx = -1;
+let profSelectedIdx = -1;
+let profStartHeapMB = null;
+
+function setMetricClass(el, level) {
+  if (!el) return;
+  el.classList.remove('profiler-val-ok', 'profiler-val-warn', 'profiler-val-bad');
+  if (level) el.classList.add(`profiler-val-${level}`);
+}
+
+function updateProfilerRecordingUi() {
+  if (!els.btnProfRecord) return;
+  els.btnProfRecord.classList.toggle('recording', profRecording);
+  els.btnProfRecord.textContent = profRecording ? '● Recording' : '❚❚ Paused';
+  if (els.profStatusText) {
+    els.profStatusText.textContent = !isPlaying
+      ? 'Press Play to profile'
+      : profRecording ? `Live (${profSamples.length} frames)` : 'Paused (click chart to inspect)';
+  }
+}
+
+function resetProfilerData({ tellFrame = true } = {}) {
+  profSamples = [];
+  profLastMeta = null;
+  profHoverIdx = -1;
+  profSelectedIdx = -1;
+  profStartHeapMB = null;
+  if (els.profilerFpsBadge) els.profilerFpsBadge.textContent = '—';
+  if (els.profEmpty) els.profEmpty.classList.toggle('hidden', isPlaying && profSamples.length > 0);
+  if (els.profTooltip) els.profTooltip.classList.remove('visible');
+  if (els.profFps) { els.profFps.textContent = '—'; setMetricClass(els.profFps, null); }
+  if (els.profFpsSub) els.profFpsSub.textContent = 'Target: 60 FPS';
+  if (els.profFrameMs) { els.profFrameMs.textContent = '—'; setMetricClass(els.profFrameMs, null); }
+  if (els.profFrameSub) els.profFrameSub.textContent = 'min — / max —';
+  if (els.profScriptMs) { els.profScriptMs.textContent = '—'; setMetricClass(els.profScriptMs, null); }
+  if (els.profScriptSub) els.profScriptSub.textContent = '0% of 16.6ms';
+  if (els.profHeap) { els.profHeap.textContent = '—'; setMetricClass(els.profHeap, null); }
+  if (els.profHeapSub) els.profHeapSub.textContent = 'Peak: —';
+  if (els.profDraws) { els.profDraws.textContent = '—'; setMetricClass(els.profDraws, null); }
+  if (els.profDrawsSub) els.profDrawsSub.textContent = 'Prog/Tex: —';
+  if (els.profTris) els.profTris.textContent = '—';
+  if (els.prof2dSub) els.prof2dSub.textContent = 'Canvas2D: 0 ops';
+  if (els.profDrops) { els.profDrops.textContent = '0 / 0'; setMetricClass(els.profDrops, null); }
+  if (els.profLongSub) els.profLongSub.textContent = 'Long tasks: 0';
+  if (els.profDom) els.profDom.textContent = '—';
+  if (els.profResSub) els.profResSub.textContent = 'Net: —';
+  if (els.profHint) { els.profHint.className = 'profiler-hint idle'; els.profHint.textContent = isPlaying ? 'Collecting runtime samples…' : 'Waiting for game preview…'; }
+  if (tellFrame && isPlaying) {
+    els.iframe.contentWindow?.postMessage({ type: 'editor:profilerReset' }, '*');
+  }
+  drawProfilerChart();
+}
+
+function handleProfilerMessage(data) {
+  if (!profRecording || !data) return;
+  profLastMeta = data;
+
+  if (Array.isArray(data.frames) && data.frames.length > 0) {
+    for (const f of data.frames) {
+      profSamples.push(f);
+    }
+    if (profSamples.length > PROF_MAX_SAMPLES) {
+      profSamples.splice(0, profSamples.length - PROF_MAX_SAMPLES);
+    }
+  }
+
+  if (data.heapUsedMB != null && profStartHeapMB === null) {
+    profStartHeapMB = data.heapUsedMB;
+  }
+
+  if (els.profEmpty) {
+    els.profEmpty.classList.toggle('hidden', profSamples.length > 0);
+  }
+  if (els.profilerFpsBadge) {
+    els.profilerFpsBadge.textContent = data.fps != null ? `${data.fps}` : '—';
+    els.profilerFpsBadge.style.background =
+      data.fps >= 50 ? '#274d2b' : data.fps >= 30 ? '#5c491f' : '#6e2828';
+    els.profilerFpsBadge.style.color =
+      data.fps >= 50 ? '#a8f0ae' : data.fps >= 30 ? '#f5d27b' : '#ffb8b8';
+  }
+  if (els.profBackendBadge) {
+    const label = data.threeInfo ? 'Three.js' : (data.backend || 'rAF');
+    els.profBackendBadge.className = 'badge ok';
+    els.profBackendBadge.textContent = label;
+  }
+
+  renderProfilerStats(data);
+  updateProfilerRecordingUi();
+  if (document.getElementById('bottom-profiler')?.classList.contains('active')) {
+    drawProfilerChart();
+  }
+}
+
+function renderProfilerStats(d) {
+  if (!d) return;
+  const recent = profSamples.slice(-60);
+  const avgDt = recent.length ? recent.reduce((s, f) => s + (f.dt || 0), 0) / recent.length : 0;
+  const avgScript = recent.length ? recent.reduce((s, f) => s + (f.scriptMs || 0), 0) / recent.length : 0;
+  const avgDraws = recent.length ? Math.round(recent.reduce((s, f) => s + (f.drawCalls || 0), 0) / recent.length) : 0;
+  const avgTris = recent.length ? Math.round(recent.reduce((s, f) => s + (f.tris || 0), 0) / recent.length) : 0;
+  const avg2d = recent.length ? Math.round(recent.reduce((s, f) => s + (f.c2dOps || 0), 0) / recent.length) : 0;
+  const last = profSamples[profSamples.length - 1] || {};
+  const sortedDt = recent.map((f) => f.dt || 0).sort((a, b) => a - b);
+  const p95 = sortedDt.length ? sortedDt[Math.floor(sortedDt.length * 0.95)] : 0;
+
+  if (els.profFps) {
+    els.profFps.textContent = `${d.fps ?? 0}`;
+    setMetricClass(els.profFps, d.fps >= 50 ? 'ok' : d.fps >= 30 ? 'warn' : 'bad');
+  }
+  if (els.profFpsSub) {
+    els.profFpsSub.textContent = `Uptime: ${d.uptime ?? 0}s · rAF: ${last.rafCalls ?? 0}`;
+  }
+  if (els.profFrameMs) {
+    els.profFrameMs.textContent = avgDt ? `${avgDt.toFixed(1)} ms` : '—';
+    setMetricClass(els.profFrameMs, avgDt <= 18.5 ? 'ok' : avgDt <= 34 ? 'warn' : 'bad');
+  }
+  if (els.profFrameSub) {
+    els.profFrameSub.textContent = `p95 ${p95.toFixed(1)} · max ${d.maxMs ?? 0}ms`;
+  }
+  if (els.profScriptMs) {
+    els.profScriptMs.textContent = `${avgScript.toFixed(2)} ms`;
+    setMetricClass(els.profScriptMs, avgScript <= 8 ? 'ok' : avgScript <= 14 ? 'warn' : 'bad');
+  }
+  if (els.profScriptSub) {
+    const pct = Math.min(999, Math.round((avgScript / 16.67) * 100));
+    els.profScriptSub.textContent = `${pct}% of 16.6ms budget`;
+  }
+  if (els.profHeap) {
+    if (d.heapUsedMB != null) {
+      els.profHeap.textContent = `${d.heapUsedMB.toFixed(1)} MB`;
+      const ratio = d.heapLimitMB ? d.heapUsedMB / d.heapLimitMB : 0;
+      setMetricClass(els.profHeap, ratio > 0.7 ? 'bad' : ratio > 0.45 ? 'warn' : 'ok');
+    } else {
+      els.profHeap.textContent = 'N/A';
+      setMetricClass(els.profHeap, null);
+    }
+  }
+  if (els.profHeapSub) {
+    els.profHeapSub.textContent = d.heapPeakMB != null
+      ? `Peak ${d.heapPeakMB.toFixed(1)} / ${d.heapTotalMB != null ? d.heapTotalMB.toFixed(0) : '—'} MB`
+      : 'Chromium heap unavailable';
+  }
+  if (els.profDraws) {
+    const calls = d.threeInfo?.calls ?? avgDraws;
+    els.profDraws.textContent = `${calls}`;
+    setMetricClass(els.profDraws, calls <= 80 ? 'ok' : calls <= 220 ? 'warn' : 'bad');
+  }
+  if (els.profDrawsSub) {
+    els.profDrawsSub.textContent = d.threeInfo
+      ? `Geo ${d.threeInfo.geometries ?? '—'} · Tex ${d.threeInfo.textures ?? '—'} · Prg ${d.threeInfo.programs ?? '—'}`
+      : `Prog ${last.progSw ?? 0} · Tex ${last.texBinds ?? 0}`;
+  }
+  if (els.profTris) {
+    const tris = d.threeInfo?.triangles ?? avgTris;
+    els.profTris.textContent = tris >= 1000 ? `${(tris / 1000).toFixed(1)}k` : `${tris}`;
+  }
+  if (els.prof2dSub) {
+    els.prof2dSub.textContent = `Canvas2D: ${avg2d} ops/f`;
+  }
+  if (els.profDrops) {
+    els.profDrops.textContent = `${d.drops33 ?? 0} / ${d.drops50 ?? 0}`;
+    setMetricClass(els.profDrops, (d.drops50 || 0) > 10 ? 'bad' : (d.drops33 || 0) > 15 ? 'warn' : 'ok');
+  }
+  if (els.profLongSub) {
+    els.profLongSub.textContent = `Long tasks: ${d.longTasks ?? 0} (${d.longTaskMs ?? 0}ms)`;
+  }
+  if (els.profDom) {
+    els.profDom.textContent = `${d.domNodes ?? 0} nodes`;
+  }
+  if (els.profResSub) {
+    const mb = d.netBytes ? formatBytes(d.netBytes) : '0 B';
+    els.profResSub.textContent = `T:${(d.intervals || 0) + (d.timeouts || 0)} · ${d.netCount ?? 0} res (${mb})`;
+  }
+
+  // Automatic bottleneck hint
+  if (els.profHint) {
+    const heapDelta = d.heapUsedMB != null && profStartHeapMB != null ? d.heapUsedMB - profStartHeapMB : 0;
+    const calls = d.threeInfo?.calls ?? avgDraws;
+    if (d.fps > 0 && d.fps < 30) {
+      els.profHint.className = 'profiler-hint bad';
+      els.profHint.textContent = avgScript > 14
+        ? `Bottleneck: Heavy JS in rAF (${avgScript.toFixed(1)}ms/f). Optimize update loop or physics.`
+        : calls > 200
+          ? `Bottleneck: High GPU draw calls (${calls}/f). Merge meshes or use InstancedMesh.`
+          : `Low FPS (${d.fps}). Check frame spikes & long tasks (${d.longTasks ?? 0}).`;
+    } else if (avgScript > 11) {
+      els.profHint.className = 'profiler-hint warn';
+      els.profHint.textContent = `JS script time is high (${avgScript.toFixed(1)}ms/f — ${Math.round((avgScript / 16.67) * 100)}% of 60Hz budget).`;
+    } else if (calls > 200) {
+      els.profHint.className = 'profiler-hint warn';
+      els.profHint.textContent = `High draw call count (${calls}/f). Consider batching/instancing static props.`;
+    } else if (heapDelta > 25) {
+      els.profHint.className = 'profiler-hint warn';
+      els.profHint.textContent = `JS Heap grew +${heapDelta.toFixed(1)} MB since start — check for leaks (geometries/textures/listeners).`;
+    } else if ((d.longTasks || 0) > 0 && d.lastLongTaskMs > 80) {
+      els.profHint.className = 'profiler-hint warn';
+      els.profHint.textContent = `Detected ${d.longTasks} long task(s) (latest ${d.lastLongTaskMs}ms main-thread stall).`;
+    } else {
+      els.profHint.className = 'profiler-hint';
+      els.profHint.textContent = `Healthy — running within frame budget (${avgDt.toFixed(1)}ms avg, ${calls} draws/f).`;
+    }
+  }
+}
+
+function drawProfilerChart() {
+  const canvas = els.profCanvas;
+  const wrap = els.profChartWrap;
+  if (!canvas || !wrap) return;
+
+  const w = Math.max(100, wrap.clientWidth);
+  const h = Math.max(60, wrap.clientHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // Background
+  ctx.fillStyle = '#181818';
+  ctx.fillRect(0, 0, w, h);
+
+  const padL = 36;
+  const padR = 8;
+  const padT = 10;
+  const padB = 18;
+  const cw = Math.max(10, w - padL - padR);
+  const ch = Math.max(10, h - padT - padB);
+
+  const maxDtData = profSamples.reduce((m, s) => Math.max(m, s.dt || 0, s.scriptMs || 0), 36);
+  const yMaxMs = Math.max(36, Math.min(140, Math.ceil(maxDtData / 10) * 10));
+
+  const yForMs = (ms) => padT + ch - Math.min(1, Math.max(0, ms / yMaxMs)) * ch;
+
+  // Grid & budget reference lines (16.6ms / 33.3ms / 50ms)
+  ctx.font = '9.5px Consolas, monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
+  const refs = [
+    { ms: 16.67, label: '16ms', color: 'rgba(83,198,108,0.45)' },
+    { ms: 33.33, label: '33ms', color: 'rgba(240,184,79,0.42)' },
+    { ms: 50, label: '50ms', color: 'rgba(240,123,123,0.42)' },
+  ];
+  for (const r of refs) {
+    if (r.ms > yMaxMs) continue;
+    const y = Math.round(yForMs(r.ms)) + 0.5;
+    ctx.save();
+    ctx.strokeStyle = r.color;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + cw, y);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = r.color;
+    ctx.fillText(r.label, padL - 4, y);
+  }
+
+  // Axis frame
+  ctx.strokeStyle = '#2e2e2e';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL + 0.5, padT);
+  ctx.lineTo(padL + 0.5, padT + ch);
+  ctx.lineTo(padL + cw, padT + ch + 0.5);
+  ctx.stroke();
+
+  if (profSamples.length === 0) return;
+
+  const stepX = cw / Math.max(1, PROF_MAX_SAMPLES - 1);
+  const startIdx = Math.max(0, PROF_MAX_SAMPLES - profSamples.length);
+
+  // 1) Frame time bars (color-coded by budget)
+  if (els.profShowFrame?.checked !== false) {
+    const barW = Math.max(1.2, stepX - 0.3);
+    for (let i = 0; i < profSamples.length; i++) {
+      const f = profSamples[i];
+      const x = padL + (startIdx + i) * stepX;
+      const y = yForMs(f.dt || 0);
+      const bh = Math.max(1, padT + ch - y);
+      ctx.fillStyle = f.dt > 50 ? 'rgba(240,105,105,0.68)'
+        : f.dt > 33.4 ? 'rgba(240,184,79,0.58)'
+        : 'rgba(83,198,108,0.44)';
+      ctx.fillRect(x, y, barW, bh);
+    }
+  }
+
+  // 2) JS Script time line (rAF callback duration)
+  if (els.profShowScript?.checked !== false) {
+    ctx.strokeStyle = '#4f9df5';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < profSamples.length; i++) {
+      const f = profSamples[i];
+      const x = padL + (startIdx + i) * stepX;
+      const y = yForMs(f.scriptMs || 0);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // 3) Draw Calls trend line (auto-scaled to chart height)
+  if (els.profShowDraws?.checked !== false) {
+    const maxDraws = profSamples.reduce((m, s) => Math.max(m, s.drawCalls || 0), 10);
+    if (maxDraws > 0) {
+      ctx.strokeStyle = '#f0b84f';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (let i = 0; i < profSamples.length; i++) {
+        const f = profSamples[i];
+        const x = padL + (startIdx + i) * stepX;
+        const y = padT + ch - ((f.drawCalls || 0) / (maxDraws * 1.15)) * ch;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 4) JS Heap MB trend line (auto-scaled)
+  if (els.profShowHeap?.checked) {
+    const heapVals = profSamples.map((s) => s.heapMB).filter((v) => v != null);
+    if (heapVals.length > 1) {
+      const minH = Math.min(...heapVals) * 0.9;
+      const maxH = Math.max(...heapVals, minH + 4) * 1.05;
+      ctx.strokeStyle = '#c184f5';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < profSamples.length; i++) {
+        const hv = profSamples[i].heapMB;
+        if (hv == null) continue;
+        const x = padL + (startIdx + i) * stepX;
+        const y = padT + ch - ((hv - minH) / (maxH - minH)) * ch;
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Hover / Selected marker line
+  const activeIdx = profHoverIdx >= 0 ? profHoverIdx : profSelectedIdx;
+  if (activeIdx >= 0 && activeIdx < profSamples.length) {
+    const mx = padL + (startIdx + activeIdx) * stepX;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(mx + 0.5, padT);
+    ctx.lineTo(mx + 0.5, padT + ch);
+    ctx.stroke();
+  }
+
+  // Bottom time label
+  ctx.fillStyle = '#777';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(`-${profSamples.length}f`, padL, h - 2);
+  ctx.textAlign = 'right';
+  ctx.fillText(`0f  (scale: 0–${yMaxMs}ms)`, padL + cw, h - 2);
+}
+
+function updateProfilerTooltip(sampleIdx) {
+  const tip = els.profTooltip;
+  if (!tip) return;
+  if (sampleIdx < 0 || sampleIdx >= profSamples.length) {
+    tip.classList.remove('visible');
+    return;
+  }
+  const f = profSamples[sampleIdx];
+  const fps = f.dt > 0 ? Math.round(1000 / f.dt) : 0;
+  tip.textContent =
+    `Frame #${f.i}\n` +
+    `Frame: ${f.dt.toFixed(2)} ms (${fps} FPS)\n` +
+    `JS rAF: ${f.scriptMs.toFixed(2)} ms (${f.rafCalls} cb)\n` +
+    `Draws: ${f.drawCalls}  Tris: ${f.tris}\n` +
+    `Canvas2D: ${f.c2dOps} ops` +
+    (f.heapMB != null ? `\nHeap: ${f.heapMB.toFixed(2)} MB` : '');
+  tip.classList.add('visible');
+}
+
+function profSampleIndexFromMouse(e) {
+  if (!els.profCanvas || profSamples.length === 0) return -1;
+  const rect = els.profCanvas.getBoundingClientRect();
+  const padL = 36;
+  const padR = 8;
+  const cw = Math.max(10, rect.width - padL - padR);
+  const relX = e.clientX - rect.left - padL;
+  if (relX < 0 || relX > cw) return -1;
+  const stepX = cw / Math.max(1, PROF_MAX_SAMPLES - 1);
+  const startIdx = Math.max(0, PROF_MAX_SAMPLES - profSamples.length);
+  const rawIdx = Math.round(relX / stepX) - startIdx;
+  if (rawIdx < 0 || rawIdx >= profSamples.length) return -1;
+  return rawIdx;
+}
+
+els.btnProfRecord?.addEventListener('click', () => {
+  profRecording = !profRecording;
+  updateProfilerRecordingUi();
+  if (isPlaying) {
+    els.iframe.contentWindow?.postMessage({ type: 'editor:profilerConfig', enabled: profRecording }, '*');
+  }
+});
+els.btnProfReset?.addEventListener('click', () => resetProfilerData({ tellFrame: true }));
+els.btnProfSnapshot?.addEventListener('click', async () => {
+  const payload = {
+    project: currentProject?.name || null,
+    timestamp: new Date().toISOString(),
+    summary: profLastMeta,
+    recentFrames: profSamples.slice(-60),
+  };
+  const text = JSON.stringify(payload, null, 2);
+  try {
+    await navigator.clipboard.writeText(text);
+    addLog('editor', 'success', `Profiler snapshot copied (${profSamples.length} frames in buffer).`);
+  } catch {
+    addLog('editor', 'warn', 'Could not write to clipboard — snapshot logged to console.');
+    console.log(text);
+  }
+});
+[els.profShowFrame, els.profShowScript, els.profShowDraws, els.profShowHeap].forEach((cb) => {
+  cb?.addEventListener('change', () => drawProfilerChart());
+});
+els.profCanvas?.addEventListener('mousemove', (e) => {
+  profHoverIdx = profSampleIndexFromMouse(e);
+  updateProfilerTooltip(profHoverIdx >= 0 ? profHoverIdx : profSelectedIdx);
+  drawProfilerChart();
+});
+els.profCanvas?.addEventListener('mouseleave', () => {
+  profHoverIdx = -1;
+  updateProfilerTooltip(profSelectedIdx);
+  drawProfilerChart();
+});
+els.profCanvas?.addEventListener('click', (e) => {
+  const idx = profSampleIndexFromMouse(e);
+  if (idx < 0) return;
+  profSelectedIdx = idx;
+  if (profRecording) {
+    profRecording = false;
+    updateProfilerRecordingUi();
+    if (isPlaying) els.iframe.contentWindow?.postMessage({ type: 'editor:profilerConfig', enabled: false }, '*');
+  }
+  updateProfilerTooltip(profSelectedIdx);
+  drawProfilerChart();
+});
+els.profCanvas?.addEventListener('dblclick', () => {
+  profSelectedIdx = -1;
+  profRecording = true;
+  updateProfilerRecordingUi();
+  if (isPlaying) els.iframe.contentWindow?.postMessage({ type: 'editor:profilerConfig', enabled: true }, '*');
+  updateProfilerTooltip(-1);
+  drawProfilerChart();
+});
+window.addEventListener('resize', () => {
+  if (document.getElementById('bottom-profiler')?.classList.contains('active')) {
+    drawProfilerChart();
+  }
+});
+if (typeof ResizeObserver === 'function' && els.profChartWrap) {
+  new ResizeObserver(() => {
+    if (document.getElementById('bottom-profiler')?.classList.contains('active')) {
+      drawProfilerChart();
+    }
+  }).observe(els.profChartWrap);
+}
 
 // ============================================================
 // Storage Panel (LocalStorage / SessionStorage Save Data)

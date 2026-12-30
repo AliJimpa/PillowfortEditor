@@ -921,6 +921,14 @@ function injectPreviewBridge(html) {
       })();
       return;
     }
+    if (d.type === 'editor:profilerConfig') {
+      _profEnabled = Boolean(d.enabled);
+      return;
+    }
+    if (d.type === 'editor:profilerReset') {
+      _profReset();
+      return;
+    }
     if (d.type !== 'editor:cmd') return;
     try {
       const g = window.game;
@@ -945,15 +953,238 @@ function injectPreviewBridge(html) {
   let _frames = 0;
   let _lastFpsAt = performance.now();
   let _fps = 0;
+
+  // ---- Runtime Profiler Instrumentation (zero game-code changes needed) ----
+  let _profEnabled = true;
+  let _profBackend = 'rAF';
+  let _origRaf = window.requestAnimationFrame.bind(window);
+  let _profLastFrameAt = performance.now();
+  let _profFrameIdx = 0;
+  let _profCurScriptMs = 0;
+  let _profCurRafCalls = 0;
+  let _profCurDrawCalls = 0;
+  let _profCurTris = 0;
+  let _profCurProgSw = 0;
+  let _profCurTexBinds = 0;
+  let _profCur2dOps = 0;
+  let _profBatch = [];
+  let _profMinMs = Infinity;
+  let _profMaxMs = 0;
+  let _profDrops33 = 0;
+  let _profDrops50 = 0;
+  let _profPeakHeap = 0;
+  let _profLongTasks = 0;
+  let _profLongTaskMs = 0;
+  let _profLastLongTaskMs = 0;
+  let _profLastDomSample = 0;
+  let _profDomNodes = 0;
+  let _profCanvases = 0;
+  let _profNetCount = 0;
+  let _profNetBytes = 0;
+  let _profActiveIntervals = new Set();
+  let _profActiveTimeouts = new Set();
+
+  function _profReset() {
+    _profBatch = [];
+    _profMinMs = Infinity;
+    _profMaxMs = 0;
+    _profDrops33 = 0;
+    _profDrops50 = 0;
+    _profPeakHeap = 0;
+    _profLongTasks = 0;
+    _profLongTaskMs = 0;
+    _profLastLongTaskMs = 0;
+    _profFrameIdx = 0;
+  }
+
+  function _countTris(mode, count) {
+    if (!count || count <= 0) return 0;
+    if (mode === 4) return Math.floor(count / 3); // TRIANGLES
+    if (mode === 5 || mode === 6) return Math.max(0, count - 2); // TRIANGLE_STRIP / TRIANGLE_FAN
+    return 0;
+  }
+
+  if (!window.__pfProfilerHooked) {
+    window.__pfProfilerHooked = true;
+
+    // 1) Wrap requestAnimationFrame to time game script execution per frame
+    const origRaf = window.requestAnimationFrame;
+    _origRaf = origRaf.bind(window);
+    window.requestAnimationFrame = function (cb) {
+      if (typeof cb !== 'function') return origRaf.call(this, cb);
+      return origRaf.call(this, function (ts) {
+        if (!_profEnabled) return cb(ts);
+        _profCurRafCalls++;
+        const t0 = performance.now();
+        try {
+          return cb(ts);
+        } finally {
+          _profCurScriptMs += performance.now() - t0;
+        }
+      });
+    };
+
+    // 2) Wrap WebGL / WebGL2 draw & state calls
+    function hookWebGLProto(proto, tag) {
+      if (!proto || proto.__pfHooked) return;
+      proto.__pfHooked = true;
+      ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].forEach(function (fn) {
+        const orig = proto[fn];
+        if (typeof orig !== 'function') return;
+        proto[fn] = function () {
+          if (_profEnabled) {
+            _profBackend = tag;
+            _profCurDrawCalls++;
+            const mode = arguments[0];
+            let count = 0;
+            if (fn === 'drawArrays') count = arguments[2] || 0;
+            else if (fn === 'drawElements') count = arguments[1] || 0;
+            else if (fn === 'drawArraysInstanced') count = (arguments[2] || 0) * Math.max(1, arguments[3] || 1);
+            else if (fn === 'drawElementsInstanced') count = (arguments[1] || 0) * Math.max(1, arguments[4] || 1);
+            _profCurTris += _countTris(mode, count);
+          }
+          return orig.apply(this, arguments);
+        };
+      });
+      if (typeof proto.useProgram === 'function') {
+        const origUse = proto.useProgram;
+        proto.useProgram = function () {
+          if (_profEnabled) _profCurProgSw++;
+          return origUse.apply(this, arguments);
+        };
+      }
+      if (typeof proto.bindTexture === 'function') {
+        const origBind = proto.bindTexture;
+        proto.bindTexture = function () {
+          if (_profEnabled) _profCurTexBinds++;
+          return origBind.apply(this, arguments);
+        };
+      }
+    }
+    try {
+      if (typeof WebGLRenderingContext !== 'undefined') hookWebGLProto(WebGLRenderingContext.prototype, 'WebGL');
+      if (typeof WebGL2RenderingContext !== 'undefined') hookWebGLProto(WebGL2RenderingContext.prototype, 'WebGL2');
+    } catch (_) {}
+
+    // 3) Wrap Canvas 2D draw ops (for 2D canvas games)
+    try {
+      if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.__pfHooked) {
+        CanvasRenderingContext2D.prototype.__pfHooked = true;
+        ['fillRect', 'strokeRect', 'drawImage', 'fill', 'stroke', 'fillText'].forEach(function (fn) {
+          const orig = CanvasRenderingContext2D.prototype[fn];
+          if (typeof orig !== 'function') return;
+          CanvasRenderingContext2D.prototype[fn] = function () {
+            if (_profEnabled) {
+              if (_profBackend === 'rAF') _profBackend = 'Canvas2D';
+              _profCur2dOps++;
+            }
+            return orig.apply(this, arguments);
+          };
+        });
+      }
+    } catch (_) {}
+
+    // 4) Lightweight timer counting
+    try {
+      const origSI = window.setInterval;
+      const origCI = window.clearInterval;
+      const origST = window.setTimeout;
+      const origCT = window.clearTimeout;
+      window.setInterval = function () {
+        const id = origSI.apply(this, arguments);
+        _profActiveIntervals.add(id);
+        return id;
+      };
+      window.clearInterval = function (id) {
+        _profActiveIntervals.delete(id);
+        return origCI.apply(this, arguments);
+      };
+      window.setTimeout = function (fn, delay) {
+        let id;
+        const wrapped = function () {
+          _profActiveTimeouts.delete(id);
+          if (typeof fn === 'function') return fn.apply(this, arguments);
+        };
+        const args = Array.prototype.slice.call(arguments);
+        if (typeof fn === 'function') args[0] = wrapped;
+        id = origST.apply(this, args);
+        if (typeof fn === 'function') _profActiveTimeouts.add(id);
+        return id;
+      };
+      window.clearTimeout = function (id) {
+        _profActiveTimeouts.delete(id);
+        return origCT.apply(this, arguments);
+      };
+    } catch (_) {}
+
+    // 5) Long Tasks Observer (>50ms main-thread blocks)
+    try {
+      if (typeof PerformanceObserver === 'function') {
+        const po = new PerformanceObserver(function (list) {
+          if (!_profEnabled) return;
+          const entries = list.getEntries();
+          for (let i = 0; i < entries.length; i++) {
+            const dur = entries[i].duration || 0;
+            _profLongTasks++;
+            _profLongTaskMs += dur;
+            _profLastLongTaskMs = dur;
+          }
+        });
+        po.observe({ type: 'longtask', buffered: false });
+      }
+    } catch (_) {}
+  }
+
   (function countFps() {
     _frames++;
     const now = performance.now();
+    const dt = now - _profLastFrameAt;
+    _profLastFrameAt = now;
+
     if (now - _lastFpsAt >= 500) {
       _fps = Math.round((_frames * 1000) / (now - _lastFpsAt));
       _frames = 0;
       _lastFpsAt = now;
     }
-    requestAnimationFrame(countFps);
+
+    if (_profEnabled && dt > 0 && dt < 2000) {
+      if (dt < _profMinMs) _profMinMs = dt;
+      if (dt > _profMaxMs) _profMaxMs = dt;
+      if (dt > 33.4) _profDrops33++;
+      if (dt > 50.0) _profDrops50++;
+
+      let heapMB = null;
+      try {
+        if (performance && performance.memory && performance.memory.usedJSHeapSize) {
+          heapMB = performance.memory.usedJSHeapSize / (1024 * 1024);
+          if (heapMB > _profPeakHeap) _profPeakHeap = heapMB;
+        }
+      } catch (_) {}
+
+      _profBatch.push({
+        i: _profFrameIdx++,
+        dt: Number(dt.toFixed(2)),
+        scriptMs: Number(_profCurScriptMs.toFixed(2)),
+        rafCalls: _profCurRafCalls,
+        drawCalls: _profCurDrawCalls,
+        tris: _profCurTris,
+        progSw: _profCurProgSw,
+        texBinds: _profCurTexBinds,
+        c2dOps: _profCur2dOps,
+        heapMB: heapMB !== null ? Number(heapMB.toFixed(2)) : null,
+      });
+      if (_profBatch.length > 90) _profBatch.shift();
+    }
+
+    _profCurScriptMs = 0;
+    _profCurRafCalls = 0;
+    _profCurDrawCalls = 0;
+    _profCurTris = 0;
+    _profCurProgSw = 0;
+    _profCurTexBinds = 0;
+    _profCur2dOps = 0;
+
+    _origRaf(countFps);
   })();
 
   function safeSnapshot(obj, depth) {
@@ -1014,6 +1245,80 @@ function injectPreviewBridge(html) {
         player: rawPlayer ? safeSnapshot(rawPlayer, 0) : null,
         state: rawState ? safeSnapshot(rawState, 0) : null,
       }, '*');
+
+      if (_profEnabled) {
+        const nowMs = Date.now();
+        if (nowMs - _profLastDomSample >= 1000) {
+          _profLastDomSample = nowMs;
+          try {
+            _profDomNodes = document.getElementsByTagName('*').length;
+            _profCanvases = document.querySelectorAll('canvas').length;
+          } catch (_) {}
+          try {
+            const resEntries = performance.getEntriesByType('resource') || [];
+            _profNetCount = resEntries.length;
+            let bytes = 0;
+            for (let ri = 0; ri < resEntries.length; ri++) {
+              bytes += resEntries[ri].transferSize || resEntries[ri].decodedBodySize || 0;
+            }
+            _profNetBytes = bytes;
+          } catch (_) {}
+        }
+
+        let heapUsedMB = null;
+        let heapTotalMB = null;
+        let heapLimitMB = null;
+        try {
+          if (performance && performance.memory) {
+            heapUsedMB = Number((performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(2));
+            heapTotalMB = Number((performance.memory.totalJSHeapSize / (1024 * 1024)).toFixed(2));
+            heapLimitMB = Number((performance.memory.jsHeapSizeLimit / (1024 * 1024)).toFixed(0));
+          }
+        } catch (_) {}
+
+        let threeInfo = null;
+        try {
+          const ren = (g && g.renderer) || window.renderer || null;
+          if (ren && ren.info) {
+            threeInfo = {
+              geometries: ren.info.memory ? ren.info.memory.geometries : null,
+              textures: ren.info.memory ? ren.info.memory.textures : null,
+              programs: Array.isArray(ren.info.programs) ? ren.info.programs.length : null,
+              calls: ren.info.render ? ren.info.render.calls : null,
+              triangles: ren.info.render ? ren.info.render.triangles : null,
+            };
+          }
+        } catch (_) {}
+
+        const frames = _profBatch;
+        _profBatch = [];
+
+        parent.postMessage({
+          type: 'editor:profiler',
+          backend: _profBackend,
+          fps: _fps,
+          uptime: Math.floor((nowMs - _bootTime) / 1000),
+          frames: frames,
+          minMs: _profMinMs === Infinity ? null : Number(_profMinMs.toFixed(2)),
+          maxMs: Number(_profMaxMs.toFixed(2)),
+          drops33: _profDrops33,
+          drops50: _profDrops50,
+          heapUsedMB: heapUsedMB,
+          heapTotalMB: heapTotalMB,
+          heapLimitMB: heapLimitMB,
+          heapPeakMB: _profPeakHeap > 0 ? Number(_profPeakHeap.toFixed(2)) : null,
+          longTasks: _profLongTasks,
+          longTaskMs: Math.round(_profLongTaskMs),
+          lastLongTaskMs: Math.round(_profLastLongTaskMs),
+          domNodes: _profDomNodes,
+          canvases: _profCanvases,
+          intervals: _profActiveIntervals.size,
+          timeouts: _profActiveTimeouts.size,
+          netCount: _profNetCount,
+          netBytes: _profNetBytes,
+          threeInfo: threeInfo,
+        }, '*');
+      }
     } catch (_) {}
   }, 250);
 })();
